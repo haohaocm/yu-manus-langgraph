@@ -1,20 +1,13 @@
 """
-CA-6 S3：给「危险工具」包一层闸门——执行前 interrupt，批准后才真正副作用。
+CA-6 / HITL-DYN：给工具包一层闸门——执行前按 policy 分级，需批则 interrupt。
 
 ==============================================================================
-拒绝之后会发生什么？（回答你的核心问题）
+拒绝之后会发生什么？
 ------------------------------------------------------------------------------
 1. 人点「拒绝」→ ``Command(resume={decision: reject})`` 回到本包装函数
-2. 包装函数**不调用** ``apply_approved_tool``，而是返回字符串：
+2. 包装函数**不调用**真正副作用，返回：
    ``error: user rejected ...``
-3. 该字符串成为 ToolMessage 内容，回到图里的 messages
-4. 路由仍是 tools → reason：模型**看到拒绝原因**，可换路径、改参数或向用户说明
-5. 大厂同理：拒绝 ≠ 整会话死亡，而是「工具失败可恢复」，由模型继续 ReAct
-
-对比：当前若还没接本闸门，程序根本没有「拒绝」分支，工具会直接执行。
-
-``build_hitl_proposal`` 只负责**生成提案**（diff 等），**不包含**点击批准/拒绝；
-点击与 resume 在 API/前端（S4）+ 本文件的 ``interrupt`` 返回值里。
+3. 成为 ToolMessage → tools → reason：模型可换路径
 ==============================================================================
 """
 
@@ -29,8 +22,23 @@ from app.config import Settings, get_settings
 from app.hitl.diff_preview import apply_approved_tool, build_hitl_proposal
 from app.hitl.policy import HitlDecision
 
-# 需要走 HITL 包装的工具名（与 S0 写/跑策略对齐）
-_HITL_WRAP_NAMES = frozenset({"write_file", "str_replace", "run_shell"})
+# 这些工具策略恒为 allow_auto，跳过包装以减少开销（仍可被直接调用）
+_HITL_SKIP_WRAP_NAMES = frozenset(
+    {
+        "read_file",
+        "list_dir",
+        "grep",
+        "semantic_search",
+        "mcp_list_tools",
+        "mcp_tool_schema",
+        "terminate",
+        "add",
+        "echo",
+    }
+)
+
+# 批准后走专用 apply（写盘/shell）；其余（含 mcp_call）调原 tool.invoke
+_APPLY_APPROVED_NAMES = frozenset({"write_file", "str_replace", "run_shell"})
 
 
 def _normalize_resume(decision: Any) -> tuple[bool, str]:
@@ -46,25 +54,38 @@ def _normalize_resume(decision: Any) -> tuple[bool, str]:
     return False, ""
 
 
+def should_wrap_tool_for_hitl(tool_name: str) -> bool:
+    """
+    是否应对该工具套 HITL 包装。
+
+    跳过已知只读/控制类；其余（写、shell、mcp_call*、未知动态名）都包，
+    具体放行/要批/硬拒由 ``classify_tool_call`` 在调用时决定。
+    """
+    name = (tool_name or "").strip()
+    if not name:
+        return False
+    return name not in _HITL_SKIP_WRAP_NAMES
+
+
 def wrap_tool_with_hitl(tool: BaseTool, *, settings: Settings | None = None) -> BaseTool:
     """
-    包装单个工具：need_approve 时 ``interrupt(提案)``；approve 后才副作用。
+    包装单个工具：调用时先 policy；need_approve 则 ``interrupt``；approve 后才副作用。
 
-    若 HITL 关闭或工具不在包装名单，原样返回。
+    HITL 关闭或不在包装范围（只读/控制）→ 原样返回。
     """
     s = settings or get_settings()
     name = tool.name
-    if not s.hitl_enabled or name not in _HITL_WRAP_NAMES:
+    if not s.hitl_enabled or not should_wrap_tool_for_hitl(name):
         return tool
 
     description = tool.description or name
     args_schema = getattr(tool, "args_schema", None)
+    # 闭包抓住「裸」工具，批准后可 invoke（MCP 等）
+    inner = tool
 
     def _run(**kwargs: Any) -> str:
         """
-        实际被 ToolNode 调用的函数。
-
-        步骤：提案 →（硬拒直接返回）→ interrupt 等人 → 批准则 apply / 拒绝则 error 字符串。
+        实际被 ToolNode 调用：提案 → 硬拒 / 自动 / interrupt → 批准执行或拒绝 error。
         """
         proposal = build_hitl_proposal(name, kwargs, settings=s)
         verdict = proposal.verdict
@@ -73,8 +94,7 @@ def wrap_tool_with_hitl(tool: BaseTool, *, settings: Settings | None = None) -> 
             return f"error: hard_deny: {proposal.error or verdict.reason}"
 
         if verdict.decision == HitlDecision.ALLOW_AUTO:
-            # 理论上写/跑不会走到这里；防御性直通
-            return str(tool.invoke(kwargs))
+            return str(inner.invoke(kwargs))
 
         # need_approve：把提案抛给前端；图在此挂起直到 resume
         resumed = interrupt(proposal.to_dict())
@@ -85,7 +105,10 @@ def wrap_tool_with_hitl(tool: BaseTool, *, settings: Settings | None = None) -> 
                 + (f" note={note}." if note else "")
                 + " Please choose another approach or ask the user."
             )
-        return apply_approved_tool(name, kwargs, settings=s)
+        if name in _APPLY_APPROVED_NAMES:
+            return apply_approved_tool(name, kwargs, settings=s)
+        # MCP / 其它动态工具：执行被包装的原实现
+        return str(inner.invoke(kwargs))
 
     meta: dict[str, Any] = {
         "func": _run,
@@ -98,6 +121,6 @@ def wrap_tool_with_hitl(tool: BaseTool, *, settings: Settings | None = None) -> 
 
 
 def wrap_tools_with_hitl(tools: list, *, settings: Settings | None = None) -> list:
-    """对工具列表批量套 HITL 闸（只包装写/跑类）。"""
+    """对工具列表套 HITL 闸：跳过只读/控制，包装写/shell/MCP/未知动态工具。"""
     s = settings or get_settings()
     return [wrap_tool_with_hitl(t, settings=s) for t in tools]

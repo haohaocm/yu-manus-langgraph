@@ -1,0 +1,42 @@
+"""
+评价域：规则验收、验证环、任务级收工门禁。
+
+与 ``app.plan`` 平级：plan 管清单与进度原语，本包管「是否业务合格」。
+"""
+
+from app.evaluation.evaluate import (
+    HEAVY_ACCEPTANCE_TYPES,
+    LIGHT_READ_TOOLS,
+    EvalResult,
+    acceptance_for_step,
+    default_acceptance_for_tool,
+    evaluate_tool_batch,
+    evaluate_tool_result,
+    is_heavy_acceptance,
+    is_light_read_tool,
+)
+from app.evaluation.error_class import ErrorClass, classify_tool_outcome
+from app.evaluation.llm_judge import parse_llm_judge_output, run_llm_judge
+from app.evaluation.transient_retry import retry_transient_tool_messages
+from app.evaluation.verify_loop import update_plan_after_tools_with_eval
+from app.evaluation.verify_task import VerifyTaskResult, verify_task
+
+__all__ = [
+    "EvalResult",
+    "default_acceptance_for_tool",
+    "acceptance_for_step",
+    "evaluate_tool_result",
+    "evaluate_tool_batch",
+    "update_plan_after_tools_with_eval",
+    "VerifyTaskResult",
+    "verify_task",
+    "ErrorClass",
+    "classify_tool_outcome",
+    "retry_transient_tool_messages",
+    "LIGHT_READ_TOOLS",
+    "HEAVY_ACCEPTANCE_TYPES",
+    "is_light_read_tool",
+    "is_heavy_acceptance",
+    "parse_llm_judge_output",
+    "run_llm_judge",
+]

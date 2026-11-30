@@ -1,0 +1,48 @@
+{"id": "S01", "text": "你好", "need_plan": false, "band": "clear_simple", "note": "寒暄"}
+{"id": "S02", "text": "hi", "need_plan": false, "band": "clear_simple", "note": "寒暄 en"}
+{"id": "S03", "text": "谢谢", "need_plan": false, "band": "clear_simple", "note": "寒暄"}
+{"id": "S04", "text": "ok", "need_plan": false, "band": "clear_simple", "note": "极短确认"}
+{"id": "S05", "text": "1+1", "need_plan": false, "band": "clear_simple", "note": "心算"}
+{"id": "S06", "text": "what is 2+2", "need_plan": false, "band": "clear_simple", "note": "心算 en"}
+{"id": "S07", "text": "今天天气怎么样", "need_plan": false, "band": "clear_simple", "note": "闲聊"}
+{"id": "S08", "text": "什么是 REST", "need_plan": false, "band": "clear_simple", "note": "概念问答"}
+{"id": "S09", "text": "只问概念：什么是 REST", "need_plan": false, "band": "clear_simple", "note": "显式只问概念"}
+{"id": "S10", "text": "解释一下什么是 refactor", "need_plan": false, "band": "clear_simple", "note": "含 refactor 词但问答"}
+{"id": "S11", "text": "Please explain what implement means", "need_plan": false, "band": "clear_simple", "note": "解释术语"}
+{"id": "S12", "text": "有何区别：TCP 和 UDP", "need_plan": false, "band": "clear_simple", "note": "对比问答"}
+{"id": "S13", "text": "翻译成英文：你好世界", "need_plan": false, "band": "clear_simple", "note": "翻译"}
+{"id": "S14", "text": "简述微服务优缺点", "need_plan": false, "band": "clear_simple", "note": "知识简述"}
+{"id": "S15", "text": "帮我看看这段话通不通顺：今天去了公园", "need_plan": false, "band": "clear_simple", "note": "语文润色非改码"}
+{"id": "S16", "text": "现在几点了", "need_plan": false, "band": "clear_simple", "note": "闲聊时间"}
+{"id": "S17", "text": "ab", "need_plan": false, "band": "clear_simple", "note": "过短"}
+{"id": "S18", "text": "", "need_plan": false, "band": "clear_simple", "note": "空串"}
+{"id": "C01", "text": "请重构代码结构", "need_plan": true, "band": "clear_complex", "note": "重构"}
+{"id": "C02", "text": "修复登录 bug 并改代码", "need_plan": true, "band": "clear_complex", "note": "修复+改码"}
+{"id": "C03", "text": "实现多文件配置加载", "need_plan": true, "band": "clear_complex", "note": "实现+多文件"}
+{"id": "C04", "text": "编写一个导出模块", "need_plan": true, "band": "clear_complex", "note": "编写模块"}
+{"id": "C05", "text": "创建文件 outputs/a.py", "need_plan": true, "band": "clear_complex", "note": "创建文件"}
+{"id": "C06", "text": "写入文件并添加功能", "need_plan": true, "band": "clear_complex", "note": "写文件+功能"}
+{"id": "C07", "text": "用 str_replace 修改代码", "need_plan": true, "band": "clear_complex", "note": "工具名"}
+{"id": "C08", "text": "run_shell 跑完再改", "need_plan": true, "band": "clear_complex", "note": "shell+改"}
+{"id": "C09", "text": "Please implement a cache layer", "need_plan": true, "band": "clear_complex", "note": "implement"}
+{"id": "C10", "text": "refactor the auth module", "need_plan": true, "band": "clear_complex", "note": "refactor"}
+{"id": "C11", "text": "fix the off-by-one error", "need_plan": true, "band": "clear_complex", "note": "fix"}
+{"id": "C12", "text": "写一个命令行工具", "need_plan": true, "band": "clear_complex", "note": "写一个"}
+{"id": "C13", "text": "修改代码以支持 UTF-8", "need_plan": true, "band": "clear_complex", "note": "修改代码"}
+{"id": "C14", "text": "多文件联动改造", "need_plan": true, "band": "clear_complex", "note": "多文件"}
+{"id": "C15", "text": "用 write_file 生成 README", "need_plan": true, "band": "clear_complex", "note": "write_file"}
+{"id": "C16", "text": "apply_patch to service", "need_plan": true, "band": "clear_complex", "note": "apply_patch"}
+{"id": "C17", "text": "给项目加上登录注册并写测试", "need_plan": true, "band": "clear_complex", "note": "多步功能"}
+{"id": "C18", "text": "把配置从 JSON 迁到 YAML 并改所有引用", "need_plan": true, "band": "clear_complex", "note": "迁移多处"}
+{"id": "A01", "text": "帮我把登录弄好", "need_plan": true, "band": "ambiguous", "note": "口语改系统，宜模型"}
+{"id": "A02", "text": "这个报错怎么处理一下", "need_plan": true, "band": "ambiguous", "note": "未指明是否改码"}
+{"id": "A03", "text": "优化一下性能", "need_plan": true, "band": "ambiguous", "note": "范围不清"}
+{"id": "A04", "text": "帮我弄一下认证", "need_plan": true, "band": "ambiguous", "note": "弄一下"}
+{"id": "A05", "text": "看看能不能改进用户体验", "need_plan": true, "band": "ambiguous", "note": "偏产品可规划"}
+{"id": "A06", "text": "登录失败是怎么回事", "need_plan": false, "band": "ambiguous", "note": "可能只问诊，规则难定"}
+{"id": "A07", "text": "帮我看看这段代码有没有问题", "need_plan": false, "band": "ambiguous", "note": "可能只审阅不改"}
+{"id": "A08", "text": "如何实现一个缓存层", "need_plan": false, "band": "ambiguous", "note": "如何实现=讲解or落地"}
+{"id": "A09", "text": "Could you help with the auth?", "need_plan": true, "band": "ambiguous", "note": "en 模糊求助"}
+{"id": "A10", "text": "make it better", "need_plan": true, "band": "ambiguous", "note": "极模糊"}
+{"id": "A11", "text": "整理一下项目文档结构", "need_plan": true, "band": "ambiguous", "note": "文档也可能多步"}
+{"id": "A12", "text": "检查依赖有没有漏洞", "need_plan": false, "band": "ambiguous", "note": "可能只扫描建议"}

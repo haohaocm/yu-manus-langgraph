@@ -61,7 +61,7 @@ def load_agent_tools(
     elif include_phase1_helpers:
         tools.extend([add, echo])
 
-    # CA-6：先套 HITL 闸（interrupt），再套长结果落盘，避免未批准就 persist
+    # CA-6 / HITL-DYN D2：先套 HITL 闸（写/shell/MCP 等；只读跳过），再落盘包装
     if s.hitl_enabled:
         tools = wrap_tools_with_hitl(tools, settings=s)
 

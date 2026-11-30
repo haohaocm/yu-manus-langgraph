@@ -18,6 +18,7 @@ S2 单独可单测：给定 path/content，断言 diff 文本长什么样。
 from __future__ import annotations
 
 import difflib
+import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -40,7 +41,8 @@ class HitlProposal:
     - path / command：方便前端标题栏展示
     - before_text / after_text：写文件类的旧/新全文（可能截断）
     - diff_text：unified diff，给人扫一眼
-    - preview_text：新文件或 shell 的短预览
+    - preview_text：新文件或 shell / MCP 的短预览
+    - mcp_target / mcp_args_preview：MCP 内层工具名与参数摘要（HITL-DYN）
     - error：提案阶段就失败（路径非法等）——此时不应进入「批准写盘」
     """
 
@@ -53,6 +55,8 @@ class HitlProposal:
     after_text: str = ""
     diff_text: str = ""
     preview_text: str = ""
+    mcp_target: str = ""
+    mcp_args_preview: str = ""
     error: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
 
@@ -105,6 +109,97 @@ def _read_text_if_exists(path: str, *, root: Path | None, settings: Settings | N
         return "", f"error: read failed: {exc}"
 
 
+def _pretty_json_clip(value: Any, *, limit: int = 1500) -> str:
+    """把对象格式化成可读 JSON 并截断，供 MCP 提案预览。"""
+    try:
+        text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    except TypeError:
+        text = str(value)
+    return _clip(text, limit)
+
+
+def _parse_arguments_json(raw: Any) -> Any:
+    """解析 mcp_call 的 arguments_json；已是 dict 则原样返回。"""
+    if isinstance(raw, dict):
+        return raw
+    if raw is None:
+        return {}
+    text = str(raw).strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {"_raw": text}
+    return parsed
+
+
+def _fill_mcp_proposal_fields(proposal: HitlProposal, raw_args: dict[str, Any]) -> None:
+    """
+    为 mcp_call / mcp_call_many 填可读提案字段（不执行副作用）。
+
+    - mcp_target：内层工具名（many 则逗号拼接）
+    - mcp_args_preview / preview_text：参数 JSON 摘要
+    - meta.kind = mcp，方便前端分支
+    """
+    name = proposal.tool
+    proposal.meta["kind"] = "mcp"
+    if name == "mcp_call":
+        inner = str(raw_args.get("name") or "").strip()
+        args_obj = _parse_arguments_json(raw_args.get("arguments_json"))
+        proposal.mcp_target = inner or "(missing)"
+        proposal.mcp_args_preview = _pretty_json_clip(args_obj, limit=1500)
+        proposal.preview_text = (
+            f"MCP call\n"
+            f"target: {proposal.mcp_target}\n"
+            f"arguments:\n{proposal.mcp_args_preview}"
+        )
+        proposal.meta["mcp_target"] = proposal.mcp_target
+        return
+
+    # mcp_call_many：calls 可能是 list 或 JSON 字符串
+    calls_raw = raw_args.get("calls_json")
+    if calls_raw is None:
+        calls_raw = raw_args.get("calls")
+    if isinstance(calls_raw, str):
+        try:
+            calls = json.loads(calls_raw)
+        except json.JSONDecodeError:
+            calls = []
+            proposal.mcp_args_preview = _clip(calls_raw, 1500)
+    elif isinstance(calls_raw, list):
+        calls = calls_raw
+    else:
+        calls = []
+
+    targets: list[str] = []
+    summaries: list[dict[str, Any]] = []
+    if isinstance(calls, list):
+        for i, item in enumerate(calls):
+            if not isinstance(item, dict):
+                summaries.append({"index": i, "error": "not an object"})
+                continue
+            inner = str(item.get("name") or "").strip() or "(missing)"
+            targets.append(inner)
+            nested = item.get("arguments")
+            if nested is None and "arguments_json" in item:
+                nested = _parse_arguments_json(item.get("arguments_json"))
+            if nested is None:
+                nested = {}
+            summaries.append({"index": i, "name": inner, "arguments": nested})
+
+    proposal.mcp_target = ", ".join(targets) if targets else "(empty batch)"
+    if not proposal.mcp_args_preview:
+        proposal.mcp_args_preview = _pretty_json_clip(summaries, limit=2000)
+    proposal.preview_text = (
+        f"MCP batch ({len(summaries)} call(s))\n"
+        f"targets: {proposal.mcp_target}\n"
+        f"calls:\n{proposal.mcp_args_preview}"
+    )
+    proposal.meta["mcp_target"] = proposal.mcp_target
+    proposal.meta["call_count"] = len(summaries)
+
+
 def build_unified_diff(before: str, after: str, *, path: str = "file") -> str:
     """
     用标准库 difflib 生成 unified diff（带 - / + 行）。
@@ -152,21 +247,25 @@ def build_hitl_proposal(
     root: Path | None = None,
     settings: Settings | None = None,
     hitl_enabled: bool | None = None,
+    schema: Mapping[str, Any] | str | None = None,
 ) -> HitlProposal:
     """
     根据 tool_name + args 生成审批提案（**不执行副作用**）。
 
     流程：
-    1. 先跑 S1 ``classify_tool_call``
+    1. 先跑 ``classify_tool_call``（可带可选 schema，HITL-DYN）
     2. 若是写文件：读旧文件 → 算 after → 生成 diff/preview
     3. 若是 shell：只附带命令原文预览
-    4. hard_deny / 参数错误时填 error，供上层直接回喂模型
+    4. 若是 mcp_call*：填内层工具名 + 参数 JSON 摘要（给人批）
+    5. hard_deny / 参数错误时填 error，供上层直接回喂模型
     """
     s = settings or get_settings()
     enabled = s.hitl_enabled if hitl_enabled is None else hitl_enabled
     name = (tool_name or "").strip()
     raw_args = dict(args or {})
-    verdict = classify_tool_call(name, raw_args, hitl_enabled=enabled)
+    verdict = classify_tool_call(
+        name, raw_args, hitl_enabled=enabled, schema=schema
+    )
 
     proposal = HitlProposal(tool=name, args=raw_args, verdict=verdict)
 
@@ -236,8 +335,14 @@ def build_hitl_proposal(
         proposal.meta["working_directory"] = raw_args.get("working_directory") or "."
         return proposal
 
-    # 其它 need_approve（如 mcp_call）：只带 args 摘要
-    proposal.preview_text = _clip(str(raw_args), 1500)
+    if name in {"mcp_call", "mcp_call_many"}:
+        _fill_mcp_proposal_fields(proposal, raw_args)
+        return proposal
+
+    # 其它未知动态工具：args 摘要 + 标成动态风险展示
+    proposal.preview_text = _pretty_json_clip(raw_args, limit=1500)
+    proposal.mcp_args_preview = proposal.preview_text
+    proposal.meta["kind"] = "dynamic"
     return proposal
 
 

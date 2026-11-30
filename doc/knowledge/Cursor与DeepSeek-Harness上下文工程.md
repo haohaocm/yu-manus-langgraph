@@ -203,20 +203,16 @@ order 约定示例（文档）：负值 harness 身份 → 人设前缀 → 策�
 
 ## 5. 对本项目（yu-manus-langgraph）的启示
 
-当前实现更接近「**小型静态+全量工具 bind**」：
+**已落地（完备投影）：** 近窗 + 滚动摘要/pending + pointers，在 `reason` 前由 `build_model_context` 组装；可选投影 dump。详见 [`完备投影-本仓库落地.md`](完备投影-本仓库落地.md)。
 
-- `SYSTEM` + `NEXT_STEP` + 全量 `messages` +（MCP 开启时）**整表工具 schema** 绑给模型  
-- `step_logs` 便于人看，但还不是 event-sourced session  
-- 长工具结果直接进 `ToolMessage`，**尚未落盘**
-
-建议对齐业界的最小升级路径（已写入待办 CE-2～CE-5）：
+仍接近「工具 schema 较多静态 bind」；长工具结果可落盘再读。历史升级路径回顾：
 
 | 步骤 | 做法 | 更像谁 |
 |------|------|--------|
-| 1 | 加 `read_file` / `grep`，让模型自己拉代码 | Cursor 检索习惯 |
+| 1 | `read_file` / `grep`，模型自己拉代码 | Cursor 检索习惯 |
 | 2 | 工具输出超长 → 写临时文件，回路径 | Cursor (1) |
 | 3 | MCP：静态工具名录，schema 按需 | Cursor (4) |
-| 4 | 全量事件日志 + 发给模型的窗口/摘要 | Harness session + Cursor (2) |
+| 4 | 事件日志 + 发给模型的窗口/摘要/可回查 | Harness session + Cursor (2)（**已做主干**） |
 | 5 | （可选）探索类搜索用子图/子 Agent | Cursor Explore |
 
 **不要一上来重写框架**：先在现有 LangGraph `reason ⇄ tools` 上加「发现型工具」和「输出落盘」。

@@ -2,7 +2,7 @@
 
 from langchain_core.messages import AIMessage
 
-from app.graph.planning import need_plan, parse_plan_output
+from app.plan import need_plan, parse_plan_output
 from app.manus import run_manus
 from app.prompts import NEXT_STEP_PROMPT, PLAN_PROMPT
 from app.tools.local_tools import get_phase1_tools
@@ -11,6 +11,12 @@ from tests.test_phase1_manus_graph import ScriptedChatModel
 
 def test_s4_prompt_follows_plan_keywords():
     assert "Current task plan" in NEXT_STEP_PROMPT
+    assert "HARD progress" in NEXT_STEP_PROMPT or "hard progress" in NEXT_STEP_PROMPT.lower()
+    assert "must NOT override" in NEXT_STEP_PROMPT or "must not override" in NEXT_STEP_PROMPT.lower()
+    assert "soft progress" not in NEXT_STEP_PROMPT.lower()
+    assert "out of scope" not in NEXT_STEP_PROMPT.lower()
+    assert "replan" in NEXT_STEP_PROMPT.lower()
+    assert "latest Plan block" in NEXT_STEP_PROMPT or "Plan version" in NEXT_STEP_PROMPT
     assert "plan step" in NEXT_STEP_PROMPT.lower() or "plan steps" in NEXT_STEP_PROMPT.lower()
     assert "terminate" in NEXT_STEP_PROMPT
     assert "steps" in PLAN_PROMPT

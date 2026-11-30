@@ -46,13 +46,50 @@ class Settings(BaseSettings):
 
     # CA-6 HITL：总开关。false 时 policy 全部 allow_auto（S3 接闸后才真正改执行路径）
     hitl_enabled: bool = True
+    # HITL-DYN D4：同线程连续人拒达阈值 → 标 failed 走 replan；false 则只回喂 error
+    hitl_reject_replan: bool = True
+    # 连续拒绝次数阈值（默认 3）
+    hitl_reject_replan_threshold: int = 3
+
+    # PLAN-CLF：hybrid=规则高置信定案否则 LLM；rules=仅规则；llm=仅短调用
+    plan_clf_mode: str = "hybrid"
+
+    # 重规划：同一 run 内最多进入 replan 节点的次数（达到后失败不再整表换计划）
+    plan_max_replans: int = 2
+    # 验证环：同一步评价失败最多几次后标 failed（再走 replan）；默认 3
+    plan_step_max_retries: int = 3
+    # tool_success=仅契约成功即推进；eval_pass=业务评价通过才推进（挂在 tools 内）
+    plan_advance_mode: str = "eval_pass"
+    # 任务级收工门禁（summarize 前 verify_task）；默认关，避免打断无计划/早 terminate 旧路径
+    plan_verify_task_enabled: bool = False
+    # 门禁开启时是否要求计划步全部 done
+    plan_verify_require_plan_done: bool = True
+    # None 语义由代码处理：配置用空串表示「跟计划文案」；true/false 强制
+    # 这里用可选三态：auto | always | never
+    plan_verify_tests_mode: str = "auto"
+    # V6b：瞬时失败（超时/网络）在 tools 内自动重跑；逻辑失败不走此路径
+    plan_tool_transient_retry_enabled: bool = True
+    # 首次失败后再试几次（不含第一次）
+    plan_tool_transient_max_retries: int = 2
+    # V7：纯读工具只做 tool_ok，不做 file_*/shell 等重规则
+    plan_eval_light_read: bool = True
+    # V8：acceptance.type=llm_judge 时才调模型；默认关
+    plan_eval_llm_judge_enabled: bool = False
 
     # CE-3：工具结果字符数 ≥ 该阈值则本机落盘，回喂路径+预览（可手动删产物，无自动 GC）
     tool_result_file_threshold: int = 1000
     tool_output_dir: str = "artifacts/tool_outputs"
 
-    # CE-5 最小投影：发给模型的最近回合数（完备摘要/线索见待办 CTX-1）
+    # 上下文投影：近窗回合数、Pointer 上限、摘要
     context_max_turns: int = 5
+    context_pointer_max: int = 20
+    context_summary_enabled: bool = True
+    # rules | hybrid | llm；hybrid = 规则先挂上，攒批后再 LLM 压缩
+    context_summary_mode: str = "hybrid"
+    # hybrid/llm：待压缩回合数达到该值才调用 LLM（默认与近窗同长）
+    context_summary_llm_batch: int = 5
+    # true：每次 reason 把完整 invoke 消息写入 artifacts/projection_dumps
+    context_dump_projection: bool = False
 
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）

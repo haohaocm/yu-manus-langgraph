@@ -15,6 +15,9 @@ build/
 pytest-of-*/
 tmp*/
 ca7_e*/
+artifacts/ca7_runs/*
+!artifacts/ca7_runs/.gitkeep
+!artifacts/ca7_runs/README.md
 *.sqlite
 
 # Agent 默认可写沙箱（保留目录与 README；内容可丢）
@@ -33,6 +36,10 @@ artifacts/tool_outputs/*
 # CE-5 event logs (disposable; can delete manually)
 artifacts/event_logs/*
 !artifacts/event_logs/.gitkeep
+
+# 投影 dump（调试可观测；可删）
+artifacts/projection_dumps/*
+!artifacts/projection_dumps/.gitkeep
 
 # CE-6 search index artifacts (rebuildable; keep folder)
 artifacts/search_index/*

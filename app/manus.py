@@ -80,6 +80,8 @@ def _consume_graph_stream(
                 "command": payload.get("command"),
                 "diff_text": payload.get("diff_text"),
                 "preview_text": payload.get("preview_text"),
+                "mcp_target": payload.get("mcp_target"),
+                "mcp_args_preview": payload.get("mcp_args_preview"),
                 "risk": (payload.get("verdict") or {}).get("risk")
                 if isinstance(payload.get("verdict"), dict)
                 else payload.get("risk"),
@@ -110,6 +112,19 @@ def _fresh_input(user_prompt: str, max_steps: int) -> dict:
         "plan": [],
         "plan_skipped": True,
         "plan_step_index": 0,
+        "plan_status": [],
+        "plan_version": 0,
+        "replan_count": 0,
+        "plan_blockers": "",
+        "step_retry_count": 0,
+        "last_eval": {},
+        "plan_acceptance": [],
+        "last_task_verify": {},
+        "plan_verify_files": [],
+        "rolling_summary": "",
+        "summary_through_turn": -1,
+        "summary_pending_rules": "",
+        "summary_pending_turn_count": 0,
     }
 
 
@@ -139,6 +154,11 @@ def _summarize_node_update(node: str, update: dict[str, Any]) -> dict[str, Any]:
         plan = list(update.get("plan") or [])
         out["plan"] = plan
         out["plan_skipped"] = update.get("plan_skipped")
+    if "plan_clf_need" in update:
+        out["plan_clf_need"] = update.get("plan_clf_need")
+        out["plan_clf_reason"] = _preview_text(update.get("plan_clf_reason"), limit=160)
+        out["plan_clf_source"] = update.get("plan_clf_source")
+        out["plan_clf_confidence"] = update.get("plan_clf_confidence")
     logs = list(update.get("step_logs") or [])
     if logs and node != "summarize":
         out["log_tail"] = _preview_text(logs[-1], limit=300)
@@ -237,6 +257,11 @@ def run_manus(
             "messages": result.get("messages") or [],
             "plan": list(result.get("plan") or []),
             "plan_skipped": bool(result.get("plan_skipped", True)),
+            "plan_step_index": int(result.get("plan_step_index") or 0),
+            "plan_status": list(result.get("plan_status") or []),
+            "plan_version": int(result.get("plan_version") or 0),
+            "replan_count": int(result.get("replan_count") or 0),
+            "plan_blockers": str(result.get("plan_blockers") or ""),
             "thread_id": tid,
             "task_id": tid,
             "hitl_proposal": payload,
@@ -266,6 +291,11 @@ def run_manus(
         "messages": result.get("messages") or [],
         "plan": list(result.get("plan") or []),
         "plan_skipped": bool(result.get("plan_skipped", True)),
+        "plan_step_index": int(result.get("plan_step_index") or 0),
+        "plan_status": list(result.get("plan_status") or []),
+        "plan_version": int(result.get("plan_version") or 0),
+        "replan_count": int(result.get("replan_count") or 0),
+        "plan_blockers": str(result.get("plan_blockers") or ""),
         "thread_id": tid,
         "task_id": tid,
         "event_log": event_log.snapshot(),

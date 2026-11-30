@@ -203,10 +203,15 @@ _STREAM_HTML = """<!DOCTYPE html>
 
     function showHitl(data) {
       hitlBox.style.display = 'block';
+      const mcpBit = data.mcp_target
+        ? (' mcp_target=' + data.mcp_target)
+        : '';
       document.getElementById('hitlMeta').textContent =
-        'tool=' + (data.tool||'') + ' path=' + (data.path||'') + ' command=' + (data.command||'') + ' risk=' + (data.risk||'');
+        'tool=' + (data.tool||'') + ' path=' + (data.path||'') +
+        ' command=' + (data.command||'') + mcpBit + ' risk=' + (data.risk||'');
       document.getElementById('hitlDiff').textContent =
-        data.diff_text || data.preview_text || JSON.stringify(data.proposal || data, null, 2);
+        data.diff_text || data.preview_text || data.mcp_args_preview ||
+        JSON.stringify(data.proposal || data, null, 2);
       document.getElementById('hitlNote').value = '';
     }
 
@@ -242,7 +247,8 @@ _STREAM_HTML = """<!DOCTYPE html>
           if (data.plan && data.plan.length) body += ' · plan=' + JSON.stringify(data.plan);
           addEv('node', body);
         } else if (t === 'hitl_required') {
-          addEv('node', '<span class="tag">hitl_required</span> tool=' + (data.tool||'') + ' path=' + (data.path||''));
+          addEv('node', '<span class="tag">hitl_required</span> tool=' + (data.tool||'') +
+            (data.mcp_target ? (' mcp=' + data.mcp_target) : (' path=' + (data.path||''))));
           showHitl(data);
           answer.textContent = '等待 HITL…';
           if (es) { es.close(); es = null; }

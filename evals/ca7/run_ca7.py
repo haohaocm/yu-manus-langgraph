@@ -20,17 +20,36 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CA-7 fixed eval suite")
     parser.add_argument("--offline-only", action="store_true")
     parser.add_argument("--live-only", action="store_true")
+    parser.add_argument(
+        "--hard100",
+        action="store_true",
+        help="在原题后追加加厚题（基础100+VERIFY扩展）",
+    )
+    parser.add_argument(
+        "--hard100-only",
+        action="store_true",
+        help="只跑加厚题（基础100+VERIFY扩展）",
+    )
     args = parser.parse_args(argv)
 
     from evals.ca7.cases import get_cases
 
-    cases = get_cases()
-    if args.offline_only:
-        cases = [c for c in cases if c.mode == "offline"]
-    if args.live_only:
-        cases = [c for c in cases if c.mode == "live"]
+    if args.hard100_only:
+        from evals.ca7.hard100 import get_hard100_cases
 
-    print("=== CA-7 eval ===")
+        cases = get_hard100_cases()
+        print("=== CA-7 HARD100 eval ===")
+    else:
+        cases = get_cases()
+        if args.offline_only:
+            cases = [c for c in cases if c.mode == "offline"]
+        if args.live_only:
+            cases = [c for c in cases if c.mode == "live"]
+        if args.hard100:
+            from evals.ca7.hard100 import get_hard100_cases
+
+            cases = list(cases) + list(get_hard100_cases())
+        print("=== CA-7 eval ===")
     rows: list[tuple[str, str, str, str]] = []
     fails = 0
     for case in cases:

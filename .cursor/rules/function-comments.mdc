@@ -11,4 +11,5 @@ alwaysApply: true
 2. 非显而易见的参数、返回值、副作用（写库、改全局单例）一并点明。  
 3. 语言：**中文优先**（便于学习）；术语保留 English（中文），如 checkpoint（检查点）。  
 4. 不必给 `__init__` 里显而易见的一行赋值刷屏；**对外 API、工具、节点、仓储方法必写**。  
-5. 与 `bilingual-terms` 一致：勿生硬全译工具名/库名。
+5. 与 `bilingual-terms` 一致：勿生硬全译工具名/库名。  
+6. **不要**在注释里写 `CE-3` / `CA-6` / `CTX-1` 等开发里程碑号（见 `no-milestone-ids-in-comments`）。

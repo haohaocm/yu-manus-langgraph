@@ -8,21 +8,36 @@ from langgraph.config import get_stream_writer
 from langgraph.prebuilt import ToolNode
 
 from app.config import get_settings
-from app.context.project import project_messages
+from app.context.dump import dump_projected_messages
+from app.context.project import build_model_context
 from app.graph.ending import (
+    TERMINAL,
     on_budget_exceeded,
     on_terminate,
     on_text_only_finish,
     parse_terminate_from_tool_content,
     should_end,
 )
-from app.graph.planning import (
+from app.classify import classify_plan_need
+from app.plan import (
+    Plan,
+    build_replan_human_message,
+    describe_failed_step,
     first_user_text,
     format_plan_context,
-    need_plan,
     parse_plan_output,
+    should_enter_replan,
 )
-from app.prompts import NEXT_STEP_PROMPT, PLAN_PROMPT, SUMMARIZE_PROMPT, SYSTEM_PROMPT
+from app.evaluation import update_plan_after_tools_with_eval, verify_task
+from app.evaluation.transient_retry import retry_transient_tool_messages
+from app.hitl.reject_recovery import apply_hitl_reject_recovery
+from app.prompts import (
+    NEXT_STEP_PROMPT,
+    PLAN_PROMPT,
+    REPLAN_PROMPT,
+    SUMMARIZE_PROMPT,
+    SYSTEM_PROMPT,
+)
 
 
 def _message_content_text(content: object) -> str:
@@ -111,21 +126,72 @@ def make_reason_node(model: BaseChatModel, tools: list):
             }
 
         history = list(state.get("messages") or [])
-        max_turns = int(get_settings().context_max_turns)
-        projected = project_messages(history, max_turns=max_turns)
+        settings = get_settings()
+        ctx = build_model_context(
+            history,
+            max_turns=int(settings.context_max_turns),
+            summary_enabled=bool(settings.context_summary_enabled),
+            summary_mode=str(settings.context_summary_mode or "hybrid"),
+            pointer_max=int(settings.context_pointer_max),
+            llm_batch_size=int(settings.context_summary_llm_batch),
+            rolling_summary=str(state.get("rolling_summary") or ""),
+            summary_through_turn=int(state.get("summary_through_turn", -1)),
+            summary_pending_rules=str(state.get("summary_pending_rules") or ""),
+            summary_pending_turn_count=int(
+                state.get("summary_pending_turn_count") or 0
+            ),
+            # 摘要压缩用未 bind_tools 的原模型，避免工具 schema 干扰
+            llm=model,
+        )
+        summary_state = {
+            "rolling_summary": ctx.rolling_summary,
+            "summary_through_turn": ctx.summary_through_turn,
+            "summary_pending_rules": ctx.summary_pending_rules,
+            "summary_pending_turn_count": ctx.summary_pending_turn_count,
+        }
+        # 硬进度 Plan 块拼进 HumanMessage；会话记忆在 ctx.messages，两路分工
         plan_ctx = format_plan_context(
             plan=list(state.get("plan") or []),
             plan_skipped=bool(state.get("plan_skipped", True)),
             plan_step_index=int(state.get("plan_step_index") or 0),
+            plan_status=list(state.get("plan_status") or []) or None,
         )
-        next_prompt = (
-            f"{plan_ctx}\n\n{NEXT_STEP_PROMPT}" if plan_ctx else NEXT_STEP_PROMPT
-        )
+        # 验证环 / 任务门禁失败回喂：让重试不盲跑
+        eval_block = ""
+        last_eval = state.get("last_eval") or {}
+        if isinstance(last_eval, dict) and last_eval.get("passed") is False:
+            eval_block = (
+                f"[eval_failed] step={last_eval.get('step_index')} "
+                f"rule={last_eval.get('rule')} "
+                f"retry={state.get('step_retry_count', 0)} "
+                f"reason={last_eval.get('reason')}"
+            )
+        task_block = ""
+        last_tv = state.get("last_task_verify") or {}
+        if isinstance(last_tv, dict) and last_tv.get("passed") is False:
+            task_block = (
+                f"[verify_task_failed] reason={last_tv.get('reason')} "
+                f"checks={last_tv.get('checks')}"
+            )
+        chunks = [
+            c for c in (plan_ctx, eval_block, task_block, NEXT_STEP_PROMPT) if c
+        ]
+        next_prompt = "\n\n".join(chunks)
         invoke_messages = [
             SystemMessage(content=SYSTEM_PROMPT),
-            *projected,
+            *ctx.messages,
             HumanMessage(content=next_prompt),
         ]
+        if bool(settings.context_dump_projection):
+            dump_projected_messages(
+                invoke_messages,
+                step=step,
+                extra={
+                    "summary_through_turn": ctx.summary_through_turn,
+                    "pending_turn_count": ctx.summary_pending_turn_count,
+                    "pointer_count": len(ctx.pointers),
+                },
+            )
         ai: AIMessage = llm_with_tools.invoke(invoke_messages)
 
         tool_calls = ai.tool_calls or []
@@ -138,6 +204,7 @@ def make_reason_node(model: BaseChatModel, tools: list):
                 "step": step,
                 "status": "running",
                 "step_logs": logs,
+                **summary_state,
             }
 
         ending = on_text_only_finish(thought=thought)
@@ -148,18 +215,21 @@ def make_reason_node(model: BaseChatModel, tools: list):
             "status": ending["status"],
             "end_reason": ending["end_reason"],
             "step_logs": logs,
+            **summary_state,
         }
 
     return reason
 
 
-def make_tools_node(tools: list):
+def make_tools_node(tools: list, model: BaseChatModel | None = None):
     """
     工厂：生成 tools 节点。
 
     内部用 LangGraph 预置 ToolNode 执行 tool_calls；
     仅当执行到 terminate 时写入 completed/abandoned（随后 summarize）。
     普通工具失败不在此结束。
+    本轮工具结束后：在节点内做业务评价（验证环）；通过才推进，失败累加重试。
+    ``model`` 供 V8 ``llm_judge``（开关关闭时不调用）。
     """
     base = ToolNode(tools)
 
@@ -168,14 +238,37 @@ def make_tools_node(tools: list):
         messages = result.get("messages") or []
         logs: list[str] = list(state.get("step_logs") or [])
         step = int(state.get("step", 0))
+        settings = get_settings()
+
+        # 收集本轮 ToolMessage；瞬时失败可在本节点内重跑（V6b）
+        tool_msgs: list[ToolMessage] = [
+            m for m in messages if isinstance(m, ToolMessage)
+        ]
+        if bool(settings.plan_tool_transient_retry_enabled):
+            tool_msgs, retry_logs = retry_transient_tool_messages(
+                prior_messages=list(state.get("messages") or []),
+                tool_messages=tool_msgs,
+                tools=tools,
+                max_retries=int(settings.plan_tool_transient_max_retries),
+            )
+            logs.extend(retry_logs)
+            # 用重试后的结果替换返回的 ToolMessage（顺序与原先一致）
+            rebuilt: list = []
+            ti = 0
+            for m in messages:
+                if isinstance(m, ToolMessage):
+                    rebuilt.append(tool_msgs[ti])
+                    ti += 1
+                else:
+                    rebuilt.append(m)
+            messages = rebuilt
+
         updates: dict = {"messages": messages, "step_logs": logs, "status": "running"}
 
         # 优先从本轮 AI 的 terminate 参数取 outcome（比解析返回串更稳）
         terminate_args = _last_terminate_args(state.get("messages") or [])
 
-        for msg in messages:
-            if not isinstance(msg, ToolMessage):
-                continue
+        for msg in tool_msgs:
             logs.append(f"step{step} : tool={msg.name} result={msg.content}")
             if msg.name != "terminate" and not str(msg.content).startswith("terminated:"):
                 continue
@@ -195,6 +288,43 @@ def make_tools_node(tools: list):
             updates["end_reason"] = ending["end_reason"]
             break
 
+        # 验证环：评价挂在 tools 内（非独立图节点）；逻辑失败才累加 step_retry
+        plan_patch = update_plan_after_tools_with_eval(
+            state,
+            tool_msgs,
+            max_retries=int(settings.plan_step_max_retries),
+            advance_mode=str(settings.plan_advance_mode or "eval_pass"),
+            light_read_gate=bool(settings.plan_eval_light_read),
+            llm=model,
+            llm_judge_enabled=bool(settings.plan_eval_llm_judge_enabled),
+        )
+        if plan_patch:
+            updates.update(plan_patch)
+            idx = plan_patch.get("plan_step_index")
+            n = len(plan_patch.get("plan") or [])
+            ev = plan_patch.get("last_eval") or {}
+            logs.append(
+                f"step{step} : plan_progress index={idx}/{n} "
+                f"eval_passed={ev.get('passed')} retry={plan_patch.get('step_retry_count')}"
+            )
+
+        # HITL-DYN D4：连续人拒计数；达阈值标 failed→replan，用尽则 abandoned
+        hitl_patch = apply_hitl_reject_recovery(
+            {**state, **updates},
+            tool_msgs,
+            settings=settings,
+        )
+        if hitl_patch:
+            already_terminal = str(updates.get("status") or "") in TERMINAL
+            if already_terminal:
+                hitl_patch.pop("status", None)
+                hitl_patch.pop("end_reason", None)
+            updates.update(hitl_patch)
+            logs.append(
+                f"step{step} : hitl_reject_count={hitl_patch.get('hitl_reject_count')} "
+                f"blockers={str(hitl_patch.get('plan_blockers') or '')[:80]}"
+            )
+
         updates["step_logs"] = logs
         return updates
 
@@ -203,7 +333,7 @@ def make_tools_node(tools: list):
 
 def make_plan_node(model: BaseChatModel):
     """
-    CA-3 plan 节点：不绑工具；产出 steps 写入 state.plan。
+    plan 节点：不绑工具；产出步骤清单并初始化硬进度字段。
 
     仅在 route_need_plan 判定为需要规划时进入本节点。
     """
@@ -219,14 +349,16 @@ def make_plan_node(model: BaseChatModel):
         ai: AIMessage = llm.invoke(prompt)
         raw = (ai.content or "").strip()
         steps = parse_plan_output(raw)
+        plan_obj = Plan.from_steps(steps) if steps else Plan.empty_skipped()
         logs.append(
             f"plan : steps={len(steps)} preview={steps[:3]!r}"
             f"{'…' if len(steps) > 3 else ''}"
         )
         return {
-            "plan": steps,
-            "plan_skipped": False,
-            "plan_step_index": 0,
+            **plan_obj.to_state_updates(),
+            "step_retry_count": 0,
+            "last_eval": {},
+            "plan_acceptance": [],
             "step_logs": logs,
             "messages": [AIMessage(content=f"[plan]\n{raw}" if raw else "[plan]\n(empty)")],
             "status": "running",
@@ -235,12 +367,164 @@ def make_plan_node(model: BaseChatModel):
     return plan_node
 
 
-def route_need_plan(state: dict) -> str:
-    """START 之后：规则判断 → plan 或直接 reason（无额外分类 LLM）。"""
-    user_q = first_user_text(state.get("messages") or [])
-    if need_plan(user_q):
+def make_replan_node(model: BaseChatModel):
+    """
+    replan 节点：不绑工具；根据旧清单与失败上下文生成新 steps 并换表。
+
+    调用 ``Plan.replan_with_steps`` 提升 version / replan_count、重置 cursor。
+    图路由挂接由后续步骤完成；本工厂可单独单测。
+    """
+    llm = model
+
+    def replan_node(state: dict) -> dict:
+        """执行一次重规划 LLM 调用并写回新计划字段。"""
+        logs: list[str] = list(state.get("step_logs") or [])
+        old = Plan.from_state(state)
+        human = build_replan_human_message(state)
+        prompt = [
+            SystemMessage(content=REPLAN_PROMPT),
+            HumanMessage(content=human),
+        ]
+        ai: AIMessage = llm.invoke(prompt)
+        raw = (ai.content or "").strip()
+        steps = parse_plan_output(raw)
+        reason = (
+            str(old.blockers or "").strip()
+            or describe_failed_step(old)
+            or "replan after failure"
+        )
+        new_plan = old.replan_with_steps(steps, reason=reason)
+        logs.append(
+            f"replan : v{old.version}->{new_plan.version} "
+            f"count={new_plan.replan_count} steps={len(new_plan.steps)} "
+            f"preview={list(new_plan.steps)[:3]!r}"
+            f"{'…' if len(new_plan.steps) > 3 else ''}"
+        )
+        return {
+            **new_plan.to_state_updates(),
+            "step_retry_count": 0,
+            "hitl_reject_count": 0,
+            "last_eval": {},
+            "plan_acceptance": [],
+            "step_logs": logs,
+            "messages": [
+                AIMessage(
+                    content=f"[replan]\n{raw}" if raw else "[replan]\n(empty)"
+                )
+            ],
+            "status": "running",
+        }
+
+    return replan_node
+
+
+def make_plan_clf_node(model: BaseChatModel):
+    """
+    入口分流节点：hybrid/rules/llm 判定是否需要显式 plan，写入 state 供路由与日志。
+    """
+    llm = model
+
+    def plan_clf_node(state: dict) -> dict:
+        """执行 PLAN-CLF 并追加 step_logs。"""
+        logs: list[str] = list(state.get("step_logs") or [])
+        settings = get_settings()
+        user_q = first_user_text(state.get("messages") or [])
+        verdict = classify_plan_need(user_q, model=llm, settings=settings)
+        logs.append(
+            f"plan_clf : need={verdict.need_plan} conf={verdict.confidence} "
+            f"source={verdict.source} reason={verdict.reason}"
+        )
+        return {
+            "plan_clf_need": verdict.need_plan,
+            "plan_clf_reason": verdict.reason,
+            "plan_clf_source": verdict.source,
+            "plan_clf_confidence": verdict.confidence,
+            "step_logs": logs,
+            "status": "running",
+        }
+
+    return plan_clf_node
+
+
+def route_after_plan_clf(state: dict) -> str:
+    """plan_clf 之后：需要规划 → plan，否则直接 reason。"""
+    if bool(state.get("plan_clf_need")):
         return "plan"
     return "reason"
+
+
+def route_need_plan(state: dict) -> str:
+    """
+    兼容旧测试名：等价于在无 plan_clf 节点时按 classify（model=None）分流。
+
+    正式图请用 ``make_plan_clf_node`` + ``route_after_plan_clf``。
+    """
+    user_q = first_user_text(state.get("messages") or [])
+    if classify_plan_need(user_q, model=None).need_plan:
+        return "plan"
+    return "reason"
+
+
+def make_verify_task_node():
+    """
+    任务级收工门禁节点：summarize 之前调用 ``verify_task``。
+
+    通过 → 去 summarize；失败 → 清终态并回 reason（由路由决定）。
+    """
+
+    def verify_task_node(state: dict) -> dict:
+        """执行任务级核查并写回 last_task_verify。"""
+        logs: list[str] = list(state.get("step_logs") or [])
+        settings = get_settings()
+        mode = str(settings.plan_verify_tests_mode or "auto").strip().lower()
+        require_tests: bool | None
+        if mode in {"always", "true", "1", "yes"}:
+            require_tests = True
+        elif mode in {"never", "false", "0", "no"}:
+            require_tests = False
+        else:
+            require_tests = None
+
+        result = verify_task(
+            state,
+            enabled=bool(settings.plan_verify_task_enabled),
+            require_plan_done=bool(settings.plan_verify_require_plan_done),
+            require_tests=require_tests,
+        )
+        logs.append(
+            f"verify_task : passed={result.passed} reason={result.reason}"
+        )
+        patch: dict = {
+            "step_logs": logs,
+            "last_task_verify": result.as_dict(),
+        }
+        if result.passed:
+            return patch
+
+        # 挡收工：回到 running，让路由进 reason
+        patch.update(
+            {
+                "status": "running",
+                "end_reason": "",
+                "plan_blockers": result.reason[:500],
+                "messages": [
+                    AIMessage(
+                        content=f"[verify_task_failed]\n{result.reason}"
+                    )
+                ],
+            }
+        )
+        return patch
+
+    return verify_task_node
+
+
+def route_after_verify_task(state: dict) -> str:
+    """门禁通过（或未写失败）→ summarize；否则 → reason。"""
+    tv = state.get("last_task_verify") or {}
+    if isinstance(tv, dict) and tv.get("passed") is False:
+        return "reason"
+    return "summarize"
 
 
 def make_summarize_node(model: BaseChatModel):
@@ -298,22 +582,33 @@ def make_summarize_node(model: BaseChatModel):
 
 
 def route_after_reason(state: dict) -> str:
-    """reason 之后：有 tool_calls → tools；否则 → summarize。"""
+    """reason 之后：有 tool_calls → tools；否则 → verify_task（再 summarize）。"""
     if should_end(state):
-        return "summarize"
+        return "verify_task"
     messages = state.get("messages") or []
     if not messages:
-        return "summarize"
+        return "verify_task"
     last = messages[-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         return "tools"
-    return "summarize"
+    return "verify_task"
 
 
 def route_after_tools(state: dict) -> str:
-    """tools 之后：未结束 → 再 reason（由 reason 入口做超步判定）；否则 → summarize。"""
+    """
+    tools 之后路由：
+
+    - 已终态（含 terminate / HITL 连拒用尽）→ verify_task（再 summarize）
+    - 计划步 failed 且未达重规划上限 → replan（含 HITL 连拒升格）
+    - 否则 → reason
+    """
     if should_end(state):
-        return "summarize"
+        return "verify_task"
+    settings = get_settings()
+    if should_enter_replan(
+        state, max_replans=int(settings.plan_max_replans)
+    ):
+        return "replan"
     return "reason"
 
 

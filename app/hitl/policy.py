@@ -25,6 +25,7 @@ S0 拍板（摘要）：写文件一律要批；shell 黑名单硬拒、其余�
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -150,11 +151,211 @@ def _match_shell_blacklist(command: str) -> str | None:
     return None
 
 
+# 动态/MCP：名称或说明书像只读 → 可 allow_auto（D0-B）
+_READONLY_NAME_RE = re.compile(
+    r"(^|[_\-.])(list|get|read|fetch|query|search|describe|schema|catalog)([_\-.]|$)",
+    re.I,
+)
+# 动态工具参数/说明书像写删执行 → 至少要批
+_MUTATE_HINT_RE = re.compile(
+    r"\b(delete|remove|unlink|drop|write|update|put|post|patch|exec|execute|"
+    r"command|shell|run|upload|send|create|mkdir|rmdir|chmod|chown)\b",
+    re.I,
+)
+
+
+def _schema_blob(schema: Mapping[str, Any] | str | None) -> str:
+    """把可选 schema（dict 或 JSON 字符串）收成小写文本供启发式。"""
+    if schema is None:
+        return ""
+    if isinstance(schema, str):
+        return schema.strip().lower()
+    parts: list[str] = []
+    for key in ("name", "description", "title"):
+        val = schema.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+    props = schema.get("input_schema") or schema.get("properties") or {}
+    if isinstance(props, dict):
+        if "properties" in props and isinstance(props["properties"], dict):
+            props = props["properties"]
+        parts.extend(str(k) for k in props.keys())
+        for v in props.values():
+            if isinstance(v, dict) and isinstance(v.get("description"), str):
+                parts.append(v["description"])
+    return " ".join(parts).lower()
+
+
+def _args_text_blob(args: Mapping[str, Any] | None) -> str:
+    """把参数值拼成文本，便于黑名单/关键词扫描。"""
+    if not args:
+        return ""
+    chunks: list[str] = []
+
+    def _walk(obj: Any, depth: int = 0) -> None:
+        if depth > 4:
+            return
+        if isinstance(obj, str):
+            chunks.append(obj)
+        elif isinstance(obj, Mapping):
+            for k, v in obj.items():
+                chunks.append(str(k))
+                _walk(v, depth + 1)
+        elif isinstance(obj, (list, tuple)):
+            for x in obj[:40]:
+                _walk(x, depth + 1)
+        elif obj is not None:
+            chunks.append(str(obj))
+
+    _walk(dict(args))
+    return "\n".join(chunks)
+
+
+def _parse_json_object(raw: Any) -> dict[str, Any]:
+    """解析 JSON 对象字符串；失败返回空 dict。"""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def _looks_readonly_dynamic(tool_name: str, schema_text: str) -> bool:
+    """动态工具名/说明书是否像只读 list/get/read/schema。"""
+    name = (tool_name or "").strip()
+    if name in _READONLY_TOOLS:
+        return True
+    if _READONLY_NAME_RE.search(name.replace(" ", "_")):
+        return True
+    if schema_text and _READONLY_NAME_RE.search(schema_text.replace(" ", "_")):
+        # 说明书像只读，且无明显写删词
+        if not _MUTATE_HINT_RE.search(schema_text):
+            return True
+    return False
+
+
+def _classify_by_args_and_schema(
+    tool_name: str,
+    args: Mapping[str, Any],
+    *,
+    schema: Mapping[str, Any] | str | None = None,
+    default_risk: str = "mcp",
+) -> HitlVerdict:
+    """
+    对动态/MCP 类调用：先扫参数黑名单，再按 schema/名称启发式分级。
+
+    默认偏严：看不出只读 → need_approve。
+    """
+    name = (tool_name or "").strip() or "(unnamed)"
+    blob = _args_text_blob(args)
+    # 参数里嵌了毁灭性命令串 → 硬拒（与 shell 黑名单对齐）
+    hit = _match_shell_blacklist(blob)
+    if hit:
+        return HitlVerdict(
+            decision=HitlDecision.HARD_DENY,
+            reason=f"{name}: {hit}",
+            risk="blocked",
+        )
+
+    schema_text = _schema_blob(schema)
+    combined = f"{name}\n{schema_text}\n{blob}".lower()
+
+    if _looks_readonly_dynamic(name, schema_text) and not _MUTATE_HINT_RE.search(blob):
+        return HitlVerdict(
+            decision=HitlDecision.ALLOW_AUTO,
+            reason=f"{name} looks read-only by name/schema; auto-run",
+            risk="none",
+        )
+
+    if _MUTATE_HINT_RE.search(combined):
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason=f"{name} may mutate/execute; requires approval",
+            risk=default_risk,
+        )
+
+    return HitlVerdict(
+        decision=HitlDecision.NEED_APPROVE,
+        reason=f"{name}: dynamic/MCP default requires approval",
+        risk=default_risk,
+    )
+
+
+def _classify_mcp_gateway(
+    gateway_name: str,
+    args: Mapping[str, Any],
+    *,
+    schema: Mapping[str, Any] | str | None = None,
+) -> HitlVerdict:
+    """
+    mcp_call / mcp_call_many：结合内层工具名与 arguments 再分级。
+
+    - mcp_call: args.name + arguments_json
+    - mcp_call_many: 任一条危险则整体取最严（hard_deny > need_approve > allow）
+    """
+    if gateway_name == "mcp_call_many":
+        raw = args.get("calls_json") or args.get("calls") or "[]"
+        try:
+            calls = json.loads(raw) if isinstance(raw, str) else raw
+        except (json.JSONDecodeError, TypeError):
+            calls = []
+        if not isinstance(calls, list) or not calls:
+            return HitlVerdict(
+                decision=HitlDecision.NEED_APPROVE,
+                reason="mcp_call_many: empty/invalid calls; require approval",
+                risk="mcp",
+            )
+        worst = HitlDecision.ALLOW_AUTO
+        reasons: list[str] = []
+        for item in calls[:20]:
+            if not isinstance(item, dict):
+                continue
+            inner = str(item.get("name") or "")
+            nested = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+            v = _classify_by_args_and_schema(inner, nested, schema=schema, default_risk="mcp")
+            reasons.append(f"{inner}:{v.decision.value}")
+            if v.decision == HitlDecision.HARD_DENY:
+                return HitlVerdict(
+                    decision=HitlDecision.HARD_DENY,
+                    reason=v.reason,
+                    risk="blocked",
+                )
+            if v.decision == HitlDecision.NEED_APPROVE:
+                worst = HitlDecision.NEED_APPROVE
+        if worst == HitlDecision.ALLOW_AUTO:
+            return HitlVerdict(
+                decision=HitlDecision.ALLOW_AUTO,
+                reason="mcp_call_many: all look read-only",
+                risk="none",
+            )
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason="mcp_call_many requires approval (" + ", ".join(reasons[:5]) + ")",
+            risk="mcp",
+        )
+
+    # mcp_call
+    inner = str(args.get("name") or "").strip()
+    nested = _parse_json_object(args.get("arguments_json") or args.get("arguments"))
+    if not inner:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason="mcp_call missing inner tool name; require approval",
+            risk="mcp",
+        )
+    return _classify_by_args_and_schema(inner, nested, schema=schema, default_risk="mcp")
+
+
 def classify_tool_call(
     tool_name: str,
     args: Mapping[str, Any] | None = None,
     *,
     hitl_enabled: bool = True,
+    schema: Mapping[str, Any] | str | None = None,
 ) -> HitlVerdict:
     """
     判定一次工具调用是否自动执行、需要人工批准、或硬拒绝。
@@ -163,11 +364,12 @@ def classify_tool_call(
         tool_name: 模型要调用的工具名（如 ``write_file``）
         args: 工具参数字典（shell 需要读 ``command``；写文件 S1 只需名字）
         hitl_enabled: 总开关；False 时全部视为 ``allow_auto``（方便单测/回滚）
+        schema: 可选工具说明书（MCP schema / 描述），供动态分级（HITL-DYN D1）
 
     返回：
         HitlVerdict（decision + reason + risk）
 
-    副作用：无（纯函数）。真正的 interrupt / 写盘在后续 S2/S3。
+    副作用：无（纯函数）。真正的 interrupt / 写盘在闸门层。
     """
     name = (tool_name or "").strip()
     args = args or {}
@@ -222,17 +424,9 @@ def classify_tool_call(
             risk="shell",
         )
 
-    # --- MCP 有副作用调用：MVP 要批 ---
+    # --- MCP 网关：结合内层名 + arguments + 可选 schema ---
     if name in _MCP_MUTATING_TOOLS:
-        return HitlVerdict(
-            decision=HitlDecision.NEED_APPROVE,
-            reason=f"{name} may have remote side effects; requires approval",
-            risk="shell",
-        )
+        return _classify_mcp_gateway(name, args, schema=schema)
 
-    # --- 未知工具：宁可要批，也不默默自动跑 ---
-    return HitlVerdict(
-        decision=HitlDecision.NEED_APPROVE,
-        reason=f"unknown tool {name!r}; default to approval",
-        risk="shell",
-    )
+    # --- 未知/动态工具：args + schema 启发式（默认要批） ---
+    return _classify_by_args_and_schema(name, args, schema=schema, default_risk="mcp")
