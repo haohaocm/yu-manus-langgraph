@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from typing import Any, Optional
+
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from langgraph.prebuilt import ToolNode
 
 from app.config import get_settings
 from app.context.dump import dump_projected_messages
+from app.context.memories import SessionMemory
 from app.context.project import build_model_context
 from app.graph.ending import (
     TERMINAL,
     on_budget_exceeded,
+    on_cancelled,
     on_terminate,
     on_text_only_finish,
     parse_terminate_from_tool_content,
@@ -23,10 +28,16 @@ from app.plan import (
     Plan,
     build_replan_human_message,
     describe_failed_step,
+    effective_user_task,
     first_user_text,
     format_plan_context,
     parse_plan_output,
     should_enter_replan,
+)
+from app.rewrite import rewrite_query
+from app.tools.explore_tools import (
+    get_last_explore_report,
+    parse_explore_report_from_tool_content,
 )
 from app.evaluation import update_plan_after_tools_with_eval, verify_task
 from app.evaluation.transient_retry import retry_transient_tool_messages
@@ -109,7 +120,20 @@ def make_reason_node(model: BaseChatModel, tools: list):
     """
     llm_with_tools = model.bind_tools(tools)
 
-    def reason(state: dict) -> dict:
+    def reason(state: dict, config: Optional[RunnableConfig] = None) -> dict:
+        """思考一步；若已置取消旗标则写 cancelled 并跳过模型。"""
+        conf = (config or {}).get("configurable") or {}
+        tid = str(conf.get("thread_id") or "").strip()
+        rid = str(state.get("run_id") or conf.get("run_id") or "").strip()
+        if tid:
+            from app.runtime.cancel_registry import is_cancelled
+
+            if is_cancelled(tid, run_id=rid or None):
+                logs = list(state.get("step_logs") or [])
+                logs.append("reason : cancelled by user")
+                patch = on_cancelled(reason="user cancelled")
+                return {**patch, "step_logs": logs}
+
         step = int(state.get("step", 0)) + 1
         max_steps = int(state.get("max_steps", 10))
         logs: list[str] = list(state.get("step_logs") or [])
@@ -125,7 +149,11 @@ def make_reason_node(model: BaseChatModel, tools: list):
                 "messages": [AIMessage(content=ending["end_reason"])],
             }
 
-        history = list(state.get("messages") or [])
+        # 会话门面先滤表面（已提交 ∪ 本轮），再交给近窗/摘要
+        session = SessionMemory.from_state(state)
+        history = session.surface_messages(
+            current_run_id=str(state.get("run_id") or ""),
+        )
         settings = get_settings()
         ctx = build_model_context(
             history,
@@ -142,6 +170,10 @@ def make_reason_node(model: BaseChatModel, tools: list):
             ),
             # 摘要压缩用未 bind_tools 的原模型，避免工具 schema 干扰
             llm=model,
+            # 已由 SessionMemory 过滤，避免二次过滤
+            suppressed_run_ids=None,
+            committed_run_ids=None,
+            current_run_id="",
         )
         summary_state = {
             "rolling_summary": ctx.rolling_summary,
@@ -268,6 +300,22 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
         # 优先从本轮 AI 的 terminate 参数取 outcome（比解析返回串更稳）
         terminate_args = _last_terminate_args(state.get("messages") or [])
 
+        # Explore：把工具返回的报告写入 state，供 SSE / 后续节点读取
+        for msg in tool_msgs:
+            if msg.name == "explore_codebase":
+                report_dict = parse_explore_report_from_tool_content(str(msg.content))
+                if report_dict is None:
+                    cached = get_last_explore_report()
+                    report_dict = cached.to_dict() if cached else None
+                if report_dict is not None:
+                    updates["explore_last_report"] = report_dict
+                    logs.append(
+                        "step{0} : explore summary={1}".format(
+                            step,
+                            str(report_dict.get("summary") or "")[:120],
+                        )
+                    )
+
         for msg in tool_msgs:
             logs.append(f"step{step} : tool={msg.name} result={msg.content}")
             if msg.name != "terminate" and not str(msg.content).startswith("terminated:"):
@@ -331,6 +379,53 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
     return tools_node
 
 
+def make_query_rewrite_node(model: BaseChatModel):
+    """
+    入口提问整理节点：归一化 + 规则/LLM；写入有效任务文本供后续 plan_clf/plan。
+
+    开关关闭时直通原文，不调用整理逻辑中的 LLM 路径。
+    """
+    llm = model
+
+    def query_rewrite_node(state: dict) -> dict:
+        """执行 QUERY-REWRITE 并追加 step_logs。"""
+        logs: list[str] = list(state.get("step_logs") or [])
+        settings = get_settings()
+        user_q = first_user_text(state.get("messages") or [])
+
+        if not bool(getattr(settings, "query_rewrite_enabled", True)):
+            logs.append("query_rewrite : disabled passthrough")
+            return {
+                "query_rewrite_text": user_q,
+                "query_rewrite_need_clarify": False,
+                "query_rewrite_clarify_question": "",
+                "query_rewrite_source": "disabled",
+                "query_rewrite_reason": "disabled",
+                "query_rewrite_confidence": "high",
+                "step_logs": logs,
+                "status": "running",
+            }
+
+        result = rewrite_query(user_q, model=llm)
+        clarify_q = result.clarify_question or ""
+        logs.append(
+            f"query_rewrite : source={result.source} conf={result.confidence} "
+            f"clarify={result.need_clarify} reason={result.reason}"
+        )
+        return {
+            "query_rewrite_text": result.rewritten_text,
+            "query_rewrite_need_clarify": result.need_clarify,
+            "query_rewrite_clarify_question": clarify_q,
+            "query_rewrite_source": result.source,
+            "query_rewrite_reason": result.reason,
+            "query_rewrite_confidence": result.confidence,
+            "step_logs": logs,
+            "status": "running",
+        }
+
+    return query_rewrite_node
+
+
 def make_plan_node(model: BaseChatModel):
     """
     plan 节点：不绑工具；产出步骤清单并初始化硬进度字段。
@@ -341,7 +436,7 @@ def make_plan_node(model: BaseChatModel):
 
     def plan_node(state: dict) -> dict:
         logs: list[str] = list(state.get("step_logs") or [])
-        user_q = first_user_text(state.get("messages") or [])
+        user_q = effective_user_task(state)
         prompt = [
             SystemMessage(content=PLAN_PROMPT),
             HumanMessage(content=f"User task:\n{user_q}\n\nReturn JSON plan now."),
@@ -428,7 +523,7 @@ def make_plan_clf_node(model: BaseChatModel):
         """执行 PLAN-CLF 并追加 step_logs。"""
         logs: list[str] = list(state.get("step_logs") or [])
         settings = get_settings()
-        user_q = first_user_text(state.get("messages") or [])
+        user_q = effective_user_task(state)
         verdict = classify_plan_need(user_q, model=llm, settings=settings)
         logs.append(
             f"plan_clf : need={verdict.need_plan} conf={verdict.confidence} "
@@ -520,7 +615,9 @@ def make_verify_task_node():
 
 
 def route_after_verify_task(state: dict) -> str:
-    """门禁通过（或未写失败）→ summarize；否则 → reason。"""
+    """门禁通过 → summarize；失败 → reason；cancelled → 跳过总结直达落盘。"""
+    if str(state.get("status") or "") == "cancelled":
+        return "persist_run"
     tv = state.get("last_task_verify") or {}
     if isinstance(tv, dict) and tv.get("passed") is False:
         return "reason"
@@ -581,8 +678,62 @@ def make_summarize_node(model: BaseChatModel):
     return summarize
 
 
+def make_persist_run_node(*, persist_event_log: bool = True):
+    """
+    结束落盘节点：flush 运行日志；正常晋升 ``committed_run_ids``，取消写 suppress。
+
+    不调模型；从 state / config 取 thread_id、run_id、终态字段与 task DB 路径。
+    """
+
+    def persist_run(state: dict, config: RunnableConfig) -> dict[str, Any]:
+        """落盘运行日志；正常晋升 committed，取消写 suppress。"""
+        if state.get("persist_run_done"):
+            return {}
+        conf = (config or {}).get("configurable") or {}
+        tid = str(conf.get("thread_id") or "").strip()
+        rid = str(state.get("run_id") or conf.get("run_id") or "").strip()
+        db_path = str(conf.get("checkpoint_path") or "").strip() or None
+        user_prompt = first_user_text(state.get("messages") or []) or ""
+        status = str(state.get("status") or "completed")
+        result = {
+            "status": status,
+            "end_reason": state.get("end_reason") or "",
+            "step": state.get("step", 0),
+            "step_logs": list(state.get("step_logs") or []),
+            "messages": list(state.get("messages") or []),
+            "final_answer": (state.get("final_answer") or "").strip(),
+        }
+        from app.context.memories import RunLogMemory
+        from app.tasks.store import get_task_store
+
+        store = get_task_store(get_settings(), path=db_path) if tid else None
+        persisted = RunLogMemory(rid).flush_via_persist(
+            thread_id=tid,
+            user_prompt=user_prompt,
+            result=result,
+            task_store=store,
+            run_id=rid,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=list(state.get("suppressed_run_ids") or []),
+            existing_committed_run_ids=list(state.get("committed_run_ids") or []),
+        )
+        out: dict[str, Any] = {
+            "persist_run_done": True,
+            "run_id": rid or str(persisted.get("run_id") or state.get("run_id") or ""),
+        }
+        if status == "cancelled":
+            out["suppressed_run_ids"] = list(persisted.get("suppressed_run_ids") or [])
+        else:
+            out["committed_run_ids"] = list(persisted.get("committed_run_ids") or [])
+        return out
+
+    return persist_run
+
+
 def route_after_reason(state: dict) -> str:
-    """reason 之后：有 tool_calls → tools；否则 → verify_task（再 summarize）。"""
+    """reason 之后：cancelled → persist_run；有 tool_calls → tools；否则 → verify_task。"""
+    if str(state.get("status") or "") == "cancelled":
+        return "persist_run"
     if should_end(state):
         return "verify_task"
     messages = state.get("messages") or []
@@ -598,10 +749,13 @@ def route_after_tools(state: dict) -> str:
     """
     tools 之后路由：
 
+    - cancelled → persist_run（跳过 summarize）
     - 已终态（含 terminate / HITL 连拒用尽）→ verify_task（再 summarize）
     - 计划步 failed 且未达重规划上限 → replan（含 HITL 连拒升格）
     - 否则 → reason
     """
+    if str(state.get("status") or "") == "cancelled":
+        return "persist_run"
     if should_end(state):
         return "verify_task"
     settings = get_settings()

@@ -42,6 +42,7 @@ def test_agent_run_validation():
 def test_agent_run_with_monkeypatch(monkeypatch):
     def fake_run(message, max_steps=None, **kwargs):
         assert message == "hello"
+        tid = kwargs.get("thread_id") or "s1"
         return {
             "answer": "你好！",
             "final_answer": "你好！",
@@ -50,6 +51,8 @@ def test_agent_run_with_monkeypatch(monkeypatch):
             "steps": 1,
             "step_logs": ["step1 : think=hi tools=[] → completed", "summarize : 你好！"],
             "messages": [],
+            "thread_id": tid,
+            "task_id": tid,
         }
 
     monkeypatch.setattr("app.main.run_manus", fake_run)

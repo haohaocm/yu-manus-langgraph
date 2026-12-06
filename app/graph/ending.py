@@ -4,7 +4,7 @@
 - completed：成功结束
 - abandoned：正常放弃
 - budget_exceeded：资源耗尽（步数/日后 token）
-- cancelled：用户取消（预留，本阶段无生产触发）
+- cancelled：用户取消（由 stream 循环查旗标后 ``on_cancelled`` 写入）
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def on_budget_exceeded(*, step: int, max_steps: int) -> dict[str, str]:
 
 
 def on_cancelled(*, reason: str = "user cancelled") -> dict[str, str]:
-    """预留：用户主动停止。本阶段无图内触发。"""
+    """用户主动停止：由 manus stream 协作取消路径调用。"""
     return {
         "status": "cancelled",
         "end_reason": (reason or "user cancelled").strip(),

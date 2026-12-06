@@ -1,5 +1,5 @@
 ---
-description: 每次开发改动后须在回复中列出修改过的文件
+description: 每次开发改动后须在回复中列出修改过的文件及改动位置
 alwaysApply: true
 ---
 
@@ -8,6 +8,9 @@ alwaysApply: true
 用户授权开发并完成实现后，回复中必须包含 **「修改的文件」** 小节：
 
 1. 列出本轮**新增 / 修改 / 删除**的路径（相对项目根即可）。  
-2. 每条用一句话说明改了什么（不必贴大段 diff）。  
+2. 每条说明：
+   - **改了什么**（一句话）；  
+   - **改在哪里**：函数/类/配置项名，或大致行段/区块（如「`run_explore` 摘要段」「`loader.load_agent_tools` 工具列表」），便于对照学习；不必贴大段 diff。  
 3. 纯问答、只读、未改仓库时，写「本轮无文件改动」或省略该节。  
-4. 与 `user-paced-dev` / `plan-first` 同时生效。
+4. 跨项目（含 `yu-manus-langgraph`）同样遵守。  
+5. 与 `user-paced-dev` / `plan-first` 同时生效。

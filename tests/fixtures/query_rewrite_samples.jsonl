@@ -1,0 +1,12 @@
+{"id": "QR01", "input": "你好", "expect_action": "skip", "note": "len<10"}
+{"id": "QR02", "input": "继续", "expect_action": "skip", "note": "短确认"}
+{"id": "QR03", "input": "列出文件", "expect_action": "skip", "note": "len<10"}
+{"id": "QR04", "input": "帮我看看", "expect_action": "skip", "note": "len<10"}
+{"id": "QR05", "input": "帮我把登录接口的错误处理补全一下，别改现有 URL", "expect_action": "llm_rewrite", "note": "口语完整任务"}
+{"id": "QR06", "input": "在 artifacts/agent_workspace 下新建 notes.md 写三行总结", "expect_action": "llm_rewrite", "note": "路径保留"}
+{"id": "QR07", "input": "把那个文件删了", "expect_action": "rules_clarify", "note": "模糊删除→规则澄清"}
+{"id": "QR08", "input": "重构整个鉴权模块并迁移数据库", "expect_action": "llm_rewrite", "note": "大范围"}
+{"id": "QR09", "input": "查一下 UserService 里 validateToken 为啥返回 401", "expect_action": "llm_rewrite", "note": "保留英文标识"}
+{"id": "QR10", "input": "对比 main 和 feature/login 的 diff 重点看 auth", "expect_action": "llm_rewrite", "note": "分支名"}
+{"id": "QR11", "input": "嗯那个就是把测试补上然后跑 pytest", "expect_action": "llm_rewrite", "note": "去口语填料"}
+{"id": "QR12", "input": "这是什么意思啊？", "expect_action": "skip", "note": "len通常<10"}

@@ -44,11 +44,119 @@ def build_event_log_from_result(
     result: dict[str, Any],
     run_id: str | None = None,
 ) -> EventLog:
-    """从一次 graph 结果组装全量日志（内存）。"""
+    """从一次 graph 结果一次性组装全量日志（无过程缓冲时的兜底）。"""
     log = EventLog(run_id=run_id or uuid.uuid4().hex[:12])
     log.add("run_start", prompt=user_prompt)
     for i, line in enumerate(result.get("step_logs") or [], start=1):
         log.add("step_log", index=i, text=line)
+    log.add(
+        "run_end",
+        status=result.get("status"),
+        end_reason=result.get("end_reason") or "",
+        steps=result.get("step", 0),
+        final_answer=(result.get("final_answer") or "")[:500],
+    )
+    return log
+
+
+# ----- P4：按 run_id 的过程内 EventLog 缓冲（结束只 flush）-----
+
+_buffers: dict[str, EventLog] = {}
+_mirrored_steps: dict[str, int] = {}
+_buf_lock = threading.Lock()
+
+
+def reset_run_event_buffers_for_tests() -> None:
+    """测试用：清空过程 EventLog 缓冲。"""
+    with _buf_lock:
+        _buffers.clear()
+        _mirrored_steps.clear()
+
+
+def begin_run_event_log(run_id: str, user_prompt: str) -> EventLog:
+    """
+    开跑时建立本轮内存 EventLog，并写入 run_start。
+
+    随后由 ``mirror_step_logs`` / ``append_run_event`` 逐步追加；
+    结束时 ``take_and_finalize_run_event_log`` 收尾并移出缓冲。
+    """
+    rid = (run_id or "").strip() or uuid.uuid4().hex[:12]
+    log = EventLog(run_id=rid)
+    log.add("run_start", prompt=user_prompt or "")
+    with _buf_lock:
+        _buffers[rid] = log
+        _mirrored_steps[rid] = 0
+    return log
+
+
+def get_run_event_log(run_id: str) -> EventLog | None:
+    """查询本轮过程缓冲；无则 None。"""
+    rid = (run_id or "").strip()
+    if not rid:
+        return None
+    with _buf_lock:
+        return _buffers.get(rid)
+
+
+def append_run_event(run_id: str, event_type: str, **payload: Any) -> None:
+    """向本轮缓冲追加一条自定义事件；无缓冲则忽略。"""
+    rid = (run_id or "").strip()
+    if not rid:
+        return
+    with _buf_lock:
+        log = _buffers.get(rid)
+        if log is None:
+            return
+        log.add(event_type, **payload)
+
+
+def mirror_step_logs(run_id: str, step_logs: list[str] | None) -> None:
+    """
+    把 state.step_logs 中尚未镜像的新行追加为 step_log 事件。
+
+    在 stream 节点推进时调用，实现「过程中逐步增加」。
+    """
+    rid = (run_id or "").strip()
+    if not rid:
+        return
+    lines = [str(x) for x in (step_logs or [])]
+    with _buf_lock:
+        log = _buffers.get(rid)
+        if log is None:
+            return
+        already = int(_mirrored_steps.get(rid, 0))
+        if len(lines) <= already:
+            return
+        for i, line in enumerate(lines[already:], start=already + 1):
+            log.add("step_log", index=i, text=line)
+        _mirrored_steps[rid] = len(lines)
+
+
+def take_and_finalize_run_event_log(
+    run_id: str,
+    *,
+    user_prompt: str,
+    result: dict[str, Any],
+) -> EventLog:
+    """
+    取出过程缓冲、补齐未镜像的 step_logs、写入 run_end，并从注册表移除。
+
+    若无缓冲（旧路径/测试未 begin），回退为 ``build_event_log_from_result``。
+    """
+    rid = (run_id or "").strip()
+    with _buf_lock:
+        log = _buffers.pop(rid, None) if rid else None
+        already = int(_mirrored_steps.pop(rid, 0)) if rid else 0
+    if log is None:
+        return build_event_log_from_result(
+            user_prompt=user_prompt,
+            result=result,
+            run_id=rid or None,
+        )
+    lines = [str(x) for x in (result.get("step_logs") or [])]
+    if len(lines) > already:
+        for i, line in enumerate(lines[already:], start=already + 1):
+            log.add("step_log", index=i, text=line)
     log.add(
         "run_end",
         status=result.get("status"),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.plan import (  # noqa: F401
+    effective_user_task,
     first_user_text,
     format_plan_context,
     need_plan,
@@ -14,4 +15,5 @@ __all__ = [
     "parse_plan_output",
     "format_plan_context",
     "first_user_text",
+    "effective_user_task",
 ]

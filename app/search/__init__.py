@@ -1,5 +1,19 @@
-"""CE-6：小仓库 retrieval（检索）——chunking / index / semantic_search。"""
+"""CE-6：小仓库 retrieval（检索）——chunking / index / semantic_search / explore 路由。"""
 
+from app.search.explore_report import ExploreReport
+from app.search.explore_route import (
+    SearchRouteConfidence,
+    SearchRouteKind,
+    SearchRouteVerdict,
+    route_search,
+    route_search_llm,
+    route_search_rules,
+)
+from app.search.explore_runner import run_explore
+from app.search.explore_tools_readonly import (
+    EXPLORE_READONLY_TOOL_NAMES,
+    load_explore_readonly_tools,
+)
 from app.search.chunking import (
     TextChunk,
     chunk_corpus,
@@ -36,6 +50,16 @@ from app.search.index import (
 )
 
 __all__ = [
+    "ExploreReport",
+    "SearchRouteConfidence",
+    "SearchRouteKind",
+    "SearchRouteVerdict",
+    "route_search",
+    "route_search_rules",
+    "route_search_llm",
+    "run_explore",
+    "EXPLORE_READONLY_TOOL_NAMES",
+    "load_explore_readonly_tools",
     "TextChunk",
     "chunk_file",
     "chunk_corpus",

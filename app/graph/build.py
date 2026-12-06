@@ -8,8 +8,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
 from app.graph.nodes import (
+    make_persist_run_node,
     make_plan_clf_node,
     make_plan_node,
+    make_query_rewrite_node,
     make_reason_node,
     make_replan_node,
     make_summarize_node,
@@ -31,15 +33,16 @@ def build_manus_graph(
     checkpointer: Any | None = None,
 ):
     """
-    构建 Plan（可选）+ ReAct + 重规划 + 总结 图：
+    构建 Plan（可选）+ ReAct + 重规划 + 总结 + 结束落盘 图：
 
-        START → plan_clf → (plan →)? reason ⇄ tools
+        START → query_rewrite → plan_clf → (plan →)? reason ⇄ tools
               tools 失败且可重规划 → replan → reason
-              终态 → verify_task → summarize → END
+              终态 → verify_task → summarize → persist_run → END
               verify 失败 → reason
     """
     tool_list = tools if tools is not None else load_agent_tools()
     graph = StateGraph(ManusState)
+    graph.add_node("query_rewrite", make_query_rewrite_node(model))
     graph.add_node("plan_clf", make_plan_clf_node(model))
     graph.add_node("plan", make_plan_node(model))
     graph.add_node("replan", make_replan_node(model))
@@ -47,8 +50,10 @@ def build_manus_graph(
     graph.add_node("tools", make_tools_node(tool_list, model))
     graph.add_node("verify_task", make_verify_task_node())
     graph.add_node("summarize", make_summarize_node(model))
+    graph.add_node("persist_run", make_persist_run_node())
 
-    graph.add_edge(START, "plan_clf")
+    graph.add_edge(START, "query_rewrite")
+    graph.add_edge("query_rewrite", "plan_clf")
     graph.add_conditional_edges(
         "plan_clf",
         route_after_plan_clf,
@@ -58,18 +63,32 @@ def build_manus_graph(
     graph.add_conditional_edges(
         "reason",
         route_after_reason,
-        {"tools": "tools", "verify_task": "verify_task"},
+        {
+            "tools": "tools",
+            "verify_task": "verify_task",
+            "persist_run": "persist_run",
+        },
     )
     graph.add_conditional_edges(
         "tools",
         route_after_tools,
-        {"replan": "replan", "reason": "reason", "verify_task": "verify_task"},
+        {
+            "replan": "replan",
+            "reason": "reason",
+            "verify_task": "verify_task",
+            "persist_run": "persist_run",
+        },
     )
     graph.add_conditional_edges(
         "verify_task",
         route_after_verify_task,
-        {"summarize": "summarize", "reason": "reason"},
+        {
+            "summarize": "summarize",
+            "reason": "reason",
+            "persist_run": "persist_run",
+        },
     )
     graph.add_edge("replan", "reason")
-    graph.add_edge("summarize", END)
+    graph.add_edge("summarize", "persist_run")
+    graph.add_edge("persist_run", END)
     return graph.compile(checkpointer=checkpointer)

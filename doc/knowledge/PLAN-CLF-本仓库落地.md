@@ -39,13 +39,14 @@
 ## 4. 图位置
 
 ```text
-START → plan_clf → plan? → reason ⇄ tools …
+START → query_rewrite → plan_clf → plan? → reason ⇄ tools …
 ```
 
+- 读任务文本：优先 `query_rewrite_text`（见 QUERY-REWRITE）  
 - `plan_clf` 节点写 `plan_clf_need/reason/source/confidence` + `step_logs`  
 - SSE `node=plan_clf` 可看到上述字段  
 
-包：`app/classify/`（与 `app.plan` 平级）。
+包：`app/classify/`（与 `app.plan` / `app.rewrite` 平级）。
 
 ---
 
@@ -62,4 +63,4 @@ START → plan_clf → plan? → reason ⇄ tools …
 ## 6. 明确不做
 
 - **结构化首轮**（C4）— 职责不清、闲聊也费调用  
-- **QUERY-REWRITE**（提问优化）— 另项待办，不在本包  
+- **QUERY-REWRITE**（提问整理）— 已在 `app/rewrite/`，位于本节点之前；见 [`QUERY-REWRITE-本仓库落地.md`](QUERY-REWRITE-本仓库落地.md) 

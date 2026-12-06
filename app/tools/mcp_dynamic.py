@@ -10,7 +10,15 @@ from langchain_core.tools import StructuredTool
 from app.tools.mcp_client import McpToolInfo
 
 _RESERVED = frozenset(
-    {"terminate", "doTerminate", "list_dir", "read_file", "grep", "semantic_search"}
+    {
+        "terminate",
+        "doTerminate",
+        "list_dir",
+        "read_file",
+        "grep",
+        "semantic_search",
+        "explore_codebase",
+    }
 )
 
 

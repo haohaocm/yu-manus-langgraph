@@ -10,7 +10,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from app.config import get_settings
-from app.context.events import build_event_log_from_result, schedule_flush_events
 from app.graph.build import build_manus_graph
 from app.graph.checkpointing import (
     get_sqlite_checkpointer,
@@ -21,9 +20,34 @@ from app.graph.checkpointing import (
     thread_config,
     thread_has_state,
 )
+from app.graph.ending import on_cancelled
 from app.llm import build_chat_model
+from app.context.events import append_run_event, mirror_step_logs
+from app.runtime.cancel_registry import is_cancelled
+from app.context.memories import RunLogMemory, SessionMemory
+from app.runtime.ingress import prepare_hitl_resume, prepare_ingress
 from app.tasks.store import get_task_store
 from app.tools.loader import load_agent_tools
+
+
+def _event_snapshot_only(
+    *,
+    user_prompt: str,
+    result: dict[str, Any],
+    run_id: str = "",
+) -> list[dict[str, Any]]:
+    """
+    仅组装 event log 快照供 API 返回，不落盘。
+
+    成功路径落盘已由图内 ``persist_run`` 完成时使用，避免双写。
+    """
+    from app.context.events import build_event_log_from_result
+
+    rid = (run_id or "").strip() or None
+    log = build_event_log_from_result(
+        user_prompt=user_prompt, result=result, run_id=rid
+    )
+    return log.snapshot()
 
 
 def _extract_interrupt_payload(chunk: dict[str, Any]) -> dict[str, Any] | None:
@@ -48,22 +72,39 @@ def _consume_graph_stream(
     *,
     tid: str,
     last_values: dict[str, Any],
+    run_id: str = "",
 ) -> Iterator[dict[str, Any]]:
     """
     消费 graph.stream 的 updates/custom，产出 SSE 事件；遇 HITL 则 yield hitl_required 后结束。
 
-    返回的生成器若最后一事件是 hitl_required，调用方不应再发 done。
+    每一轮迭代前按本轮 run_id（无则回退 thread）查询取消旗标；
+    已取消则 yield ``type=cancelled`` 并返回（协作停止）。
     """
+    rid = (run_id or "").strip()
+
+    def _cancel_event() -> dict[str, Any]:
+        """构造 cancelled 事件（带 thread / run 身份）。"""
+        ev: dict[str, Any] = {"type": "cancelled", "thread_id": tid, "task_id": tid}
+        if rid:
+            ev["run_id"] = rid
+        return ev
+
     for mode, chunk in stream_iter:
+        if is_cancelled(tid, run_id=rid or None):
+            yield _cancel_event()
+            return
         if mode == "custom":
             if isinstance(chunk, dict) and chunk.get("type") == "token":
-                yield {
+                tok: dict[str, Any] = {
                     "type": "token",
                     "node": chunk.get("node") or "summarize",
                     "delta": chunk.get("delta") or "",
                     "thread_id": tid,
                     "task_id": tid,
                 }
+                if rid:
+                    tok["run_id"] = rid
+                yield tok
             continue
         if mode != "updates" or not isinstance(chunk, dict):
             continue
@@ -85,6 +126,7 @@ def _consume_graph_stream(
                 "risk": (payload.get("verdict") or {}).get("risk")
                 if isinstance(payload.get("verdict"), dict)
                 else payload.get("risk"),
+                **({"run_id": rid} if rid else {}),
             }
             return
         for node_name, update in chunk.items():
@@ -93,39 +135,108 @@ def _consume_graph_stream(
             if not isinstance(update, dict):
                 continue
             last_values.update(update)
+            # P4：过程中把新增 step_logs / 节点名写入 EventLog 缓冲
+            if rid:
+                mirror_step_logs(rid, last_values.get("step_logs"))
+                append_run_event(rid, "node", node=str(node_name))
             yield {
                 "type": "node",
                 **_summarize_node_update(str(node_name), update),
             }
+            if is_cancelled(tid, run_id=rid or None):
+                yield _cancel_event()
+                return
+
+
+def _finish_cancelled_run(
+    *,
+    tid: str,
+    last_values: dict[str, Any],
+    user_prompt: str,
+    persist_event_log: bool,
+    task_store: Any,
+    run_id: str = "",
+    graph: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    用户取消后的收尾：中断 outcome 落盘 + 登记 suppress，返回 done 事件。
+
+    与图内 ``persist_run`` 共用 ``persist_run_artifacts``；跳过 summarize 长总结。
+    有 checkpointer 时 ``update_state`` 写回 cancelled / suppressed / persist_run_done。
+    """
+    patch = on_cancelled(reason="user cancelled")
+    last_values.update(patch)
+    logs: list[str] = list(last_values.get("step_logs") or [])
+    # 轻量保留已发生步骤痕迹，便于 UI；不是完整 summarize 节点
+    final = "\n".join(logs[-5:]) if logs else ""
+    result_for_log = {
+        "status": "cancelled",
+        "end_reason": patch.get("end_reason") or "user cancelled",
+        "step": last_values.get("step", 0),
+        "step_logs": logs,
+        "messages": last_values.get("messages") or [],
+        "final_answer": final,
+    }
+    # 运行日志 flush；persist 内经 SessionMemory.suppress，不晋升
+    persisted = RunLogMemory(run_id).flush_via_persist(
+        thread_id=tid,
+        user_prompt=user_prompt,
+        result=result_for_log,
+        task_store=task_store,
+        run_id=run_id,
+        persist_event_log=persist_event_log,
+        existing_suppressed_run_ids=list(
+            last_values.get("suppressed_run_ids") or []
+        ),
+        existing_committed_run_ids=list(
+            last_values.get("committed_run_ids") or []
+        ),
+    )
+    rid = str(persisted.get("run_id") or run_id or "")
+    suppressed = list(persisted.get("suppressed_run_ids") or [])
+    if rid and rid not in suppressed:
+        suppressed = (
+            SessionMemory(suppressed_run_ids=suppressed)
+            .suppress(rid)
+            .as_state_patch()["suppressed_run_ids"]
+        )
+    last_values["suppressed_run_ids"] = suppressed
+    last_values["persist_run_done"] = True
+    last_values["final_answer"] = final
+    state_patch = {
+        **patch,
+        "final_answer": final,
+        "suppressed_run_ids": suppressed,
+        "persist_run_done": True,
+        "run_id": rid,
+    }
+    if graph is not None and config is not None:
+        try:
+            graph.update_state(config, state_patch)
+        except Exception:  # noqa: BLE001 — 无 checkpoint / 图已结束时忽略
+            pass
+    return {
+        "type": "done",
+        "thread_id": tid,
+        "task_id": tid,
+        "status": "cancelled",
+        "end_reason": patch.get("end_reason") or "user cancelled",
+        "steps": last_values.get("step", 0),
+        "answer": final,
+        "final_answer": final,
+        "plan": list(last_values.get("plan") or []),
+        "run_id": rid,
+        "cancelled": True,
+        "suppressed_run_ids": suppressed,
+    }
 
 
 def _fresh_input(user_prompt: str, max_steps: int) -> dict:
-    """构造新 thread 的初始图输入。"""
-    return {
-        "messages": [HumanMessage(content=user_prompt)],
-        "step": 0,
-        "max_steps": max_steps,
-        "status": "running",
-        "step_logs": [],
-        "final_answer": "",
-        "end_reason": "",
-        "plan": [],
-        "plan_skipped": True,
-        "plan_step_index": 0,
-        "plan_status": [],
-        "plan_version": 0,
-        "replan_count": 0,
-        "plan_blockers": "",
-        "step_retry_count": 0,
-        "last_eval": {},
-        "plan_acceptance": [],
-        "last_task_verify": {},
-        "plan_verify_files": [],
-        "rolling_summary": "",
-        "summary_through_turn": -1,
-        "summary_pending_rules": "",
-        "summary_pending_turn_count": 0,
-    }
+    """构造新 thread 的初始图输入（委托图外 ingress，保持旧调用兼容）。"""
+    from app.runtime.ingress import build_fresh_invoke_input
+
+    return build_fresh_invoke_input(user_prompt, max_steps)
 
 
 def _preview_text(value: Any, *, limit: int = 240) -> str:
@@ -154,11 +265,36 @@ def _summarize_node_update(node: str, update: dict[str, Any]) -> dict[str, Any]:
         plan = list(update.get("plan") or [])
         out["plan"] = plan
         out["plan_skipped"] = update.get("plan_skipped")
+    if "query_rewrite_text" in update or "query_rewrite_source" in update:
+        out["query_rewrite_text"] = _preview_text(
+            update.get("query_rewrite_text"), limit=200
+        )
+        out["query_rewrite_need_clarify"] = update.get("query_rewrite_need_clarify")
+        out["query_rewrite_clarify_question"] = _preview_text(
+            update.get("query_rewrite_clarify_question"), limit=160
+        )
+        out["query_rewrite_source"] = update.get("query_rewrite_source")
+        out["query_rewrite_reason"] = _preview_text(
+            update.get("query_rewrite_reason"), limit=160
+        )
+        out["query_rewrite_confidence"] = update.get("query_rewrite_confidence")
     if "plan_clf_need" in update:
         out["plan_clf_need"] = update.get("plan_clf_need")
         out["plan_clf_reason"] = _preview_text(update.get("plan_clf_reason"), limit=160)
         out["plan_clf_source"] = update.get("plan_clf_source")
         out["plan_clf_confidence"] = update.get("plan_clf_confidence")
+    if "explore_last_report" in update and update.get("explore_last_report"):
+        rep = update.get("explore_last_report") or {}
+        if isinstance(rep, dict):
+            out["explore_summary"] = _preview_text(rep.get("summary"), limit=240)
+            paths = rep.get("paths") or []
+            if isinstance(paths, list):
+                out["explore_paths"] = [str(p) for p in paths[:8]]
+            unc = rep.get("uncertainties") or []
+            if isinstance(unc, list) and unc:
+                out["explore_uncertainties"] = _preview_text(
+                    "; ".join(str(u) for u in unc[:5]), limit=160
+                )
     logs = list(update.get("step_logs") or [])
     if logs and node != "summarize":
         out["log_tail"] = _preview_text(logs[-1], limit=300)
@@ -205,12 +341,10 @@ def run_manus(
     """
     settings = get_settings()
     llm = model or build_chat_model(settings)
-    steps = max_steps if max_steps is not None else settings.max_steps
     tool_list = tools if tools is not None else load_agent_tools(settings)
 
     enabled = settings.checkpoint_enabled if use_checkpoint is None else use_checkpoint
     checkpointer = None
-    tid = thread_id or new_thread_id()
     db_path = checkpoint_path or str(resolve_checkpoint_path(settings))
     if enabled:
         checkpointer = get_sqlite_checkpointer(
@@ -218,26 +352,41 @@ def run_manus(
             path=db_path,
         )
 
+    raw_tid = (thread_id or "").strip()
+    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
+    if raw_tid:
+        resumed = bool(checkpointer and thread_has_state(graph, raw_tid))
+        ingress = prepare_ingress(
+            user_prompt,
+            thread_id=raw_tid,
+            max_steps=max_steps,
+            resume=resumed,
+            settings=settings,
+        )
+    else:
+        ingress = prepare_ingress(
+            user_prompt,
+            thread_id=None,
+            max_steps=max_steps,
+            resume=False,
+            settings=settings,
+        )
+    tid = ingress.thread_id
+    steps = ingress.max_steps
+    graph_input = ingress.invoke_input
+
     # S6：任务名片（与 checkpoint 同库另表）；开跑登记
     task_store = get_task_store(settings, path=db_path)
-    task_store.mark_running(tid, thread_id=tid, title=user_prompt)
+    task_store.mark_running(tid, thread_id=tid, title=ingress.message)
 
-    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
     recursion = max(steps * 4, 24)
-    config = thread_config(tid, recursion_limit=recursion) if checkpointer else {
-        "recursion_limit": recursion
-    }
-
-    if checkpointer and thread_has_state(graph, tid):
-        # 续跑：只追加用户消息，保留 plan/step/messages
-        graph_input: dict = {
-            "messages": [HumanMessage(content=user_prompt)],
-            "status": "running",
-            "final_answer": "",
-            "end_reason": "",
-        }
-    else:
-        graph_input = _fresh_input(user_prompt, steps)
+    # 始终带 thread/run/path，供图内 persist_run 与无 checkpointer 时读取
+    config = thread_config(
+        tid,
+        recursion_limit=recursion,
+        run_id=ingress.run_id,
+        checkpoint_path=db_path,
+    )
 
     result = graph.invoke(graph_input, config=config)
 
@@ -266,7 +415,7 @@ def run_manus(
             "task_id": tid,
             "hitl_proposal": payload,
             "event_log": {},
-            "run_id": "",
+            "run_id": ingress.run_id,
         }
 
     logs: list[str] = list(result.get("step_logs") or [])
@@ -275,11 +424,31 @@ def run_manus(
         final = "\n".join(logs) if logs else ""
 
     status = result.get("status", "completed")
-    task_store.mark_finished(tid, status=str(status))
-
-    event_log = build_event_log_from_result(user_prompt=user_prompt, result=result)
-    if persist_event_log:
-        schedule_flush_events(event_log)
+    # P2：成功路径优先由图内 persist_run 落盘；未标记则兜底（兼容旧图）
+    # 原位置：本函数成功返回前的 mark_finished + schedule_flush_events
+    if result.get("persist_run_done"):
+        event_snapshot = _event_snapshot_only(
+            user_prompt=user_prompt,
+            result=result,
+            run_id=ingress.run_id,
+        )
+    else:
+        persisted = RunLogMemory(ingress.run_id).flush_via_persist(
+            thread_id=tid,
+            user_prompt=user_prompt,
+            result=result,
+            task_store=task_store,
+            run_id=ingress.run_id,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=list(result.get("suppressed_run_ids") or []),
+            existing_committed_run_ids=list(result.get("committed_run_ids") or []),
+        )
+        event_snapshot = persisted["event_snapshot"]
+        if str(status) != "cancelled":
+            result = {
+                **result,
+                "committed_run_ids": list(persisted.get("committed_run_ids") or []),
+            }
 
     return {
         "answer": final,
@@ -298,8 +467,8 @@ def run_manus(
         "plan_blockers": str(result.get("plan_blockers") or ""),
         "thread_id": tid,
         "task_id": tid,
-        "event_log": event_log.snapshot(),
-        "run_id": event_log.run_id,
+        "event_log": event_snapshot,
+        "run_id": ingress.run_id,
     }
 
 
@@ -326,7 +495,6 @@ def iter_manus_events(
     """
     settings = get_settings()
     llm = model or build_chat_model(settings)
-    steps = max_steps if max_steps is not None else settings.max_steps
     tool_list = tools if tools is not None else load_agent_tools(settings)
 
     # HITL 依赖 checkpointer；开启 HITL 时强制落库，否则 interrupt 无法 resume
@@ -334,39 +502,53 @@ def iter_manus_events(
     if settings.hitl_enabled:
         enabled = True
     checkpointer = None
-    tid = thread_id or new_thread_id()
     db_path = checkpoint_path or str(resolve_checkpoint_path(settings))
     if enabled:
         checkpointer = get_sqlite_checkpointer(settings, path=db_path)
 
-    task_store = get_task_store(settings, path=db_path)
-    task_store.mark_running(tid, thread_id=tid, title=user_prompt)
-
+    raw_tid = (thread_id or "").strip()
     graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
-    recursion = max(steps * 4, 24)
-    config = (
-        thread_config(tid, recursion_limit=recursion)
-        if checkpointer
-        else {"recursion_limit": recursion}
-    )
-
-    resumed = bool(checkpointer and thread_has_state(graph, tid))
-    if resumed:
-        graph_input: dict = {
-            "messages": [HumanMessage(content=user_prompt)],
-            "status": "running",
-            "final_answer": "",
-            "end_reason": "",
-        }
+    if raw_tid:
+        resumed = bool(checkpointer and thread_has_state(graph, raw_tid))
+        ingress = prepare_ingress(
+            user_prompt,
+            thread_id=raw_tid,
+            max_steps=max_steps,
+            resume=resumed,
+            settings=settings,
+        )
     else:
-        graph_input = _fresh_input(user_prompt, steps)
+        resumed = False
+        ingress = prepare_ingress(
+            user_prompt,
+            thread_id=None,
+            max_steps=max_steps,
+            resume=False,
+            settings=settings,
+        )
+    tid = ingress.thread_id
+    rid = ingress.run_id
+    steps = ingress.max_steps
+    graph_input = ingress.invoke_input
+
+    task_store = get_task_store(settings, path=db_path)
+    task_store.mark_running(tid, thread_id=tid, title=ingress.message)
+
+    recursion = max(steps * 4, 24)
+    config = thread_config(
+        tid,
+        recursion_limit=recursion,
+        run_id=rid,
+        checkpoint_path=db_path,
+    )
 
     yield {
         "type": "start",
         "thread_id": tid,
         "task_id": tid,
         "resumed": resumed,
-        "message_preview": _preview_text(user_prompt, limit=120),
+        "message_preview": _preview_text(ingress.message, limit=120),
+        "run_id": rid,
     }
 
     last_values: dict[str, Any] = {}
@@ -377,16 +559,37 @@ def iter_manus_events(
             config=config,
             stream_mode=["updates", "custom"],
         )
-        for ev in _consume_graph_stream(stream_iter, tid=tid, last_values=last_values):
+        for ev in _consume_graph_stream(
+            stream_iter, tid=tid, last_values=last_values, run_id=rid
+        ):
             if ev.get("type") == "hitl_required":
                 hitl_pending = True
                 task_store.mark_finished(tid, status="waiting_hitl")
-            yield ev
-            if hitl_pending:
+                yield ev
                 return
+            if ev.get("type") == "cancelled":
+                yield ev
+                yield _finish_cancelled_run(
+                    tid=tid,
+                    last_values=last_values,
+                    user_prompt=user_prompt,
+                    persist_event_log=persist_event_log,
+                    task_store=task_store,
+                    run_id=rid,
+                    graph=graph,
+                    config=config,
+                )
+                return
+            yield ev
     except Exception as exc:  # noqa: BLE001
         task_store.mark_finished(tid, status="error")
-        yield {"type": "error", "error": str(exc), "thread_id": tid, "task_id": tid}
+        yield {
+            "type": "error",
+            "error": str(exc),
+            "thread_id": tid,
+            "task_id": tid,
+            "run_id": rid,
+        }
         return
 
     logs: list[str] = list(last_values.get("step_logs") or [])
@@ -394,8 +597,6 @@ def iter_manus_events(
     if not final:
         final = "\n".join(logs) if logs else ""
     status = last_values.get("status", "completed")
-    task_store.mark_finished(tid, status=str(status))
-
     result_for_log = {
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
@@ -404,9 +605,27 @@ def iter_manus_events(
         "messages": last_values.get("messages") or [],
         "final_answer": final,
     }
-    event_log = build_event_log_from_result(user_prompt=user_prompt, result=result_for_log)
-    if persist_event_log:
-        schedule_flush_events(event_log)
+    # P2：persist_run 节点已落盘则跳过；否则兜底
+    # 原位置：iter_manus_events 正常 done 前的 mark_finished + flush
+    if not last_values.get("persist_run_done"):
+        persisted = RunLogMemory(rid).flush_via_persist(
+            thread_id=tid,
+            user_prompt=user_prompt,
+            result=result_for_log,
+            task_store=task_store,
+            run_id=rid,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=list(
+                last_values.get("suppressed_run_ids") or []
+            ),
+            existing_committed_run_ids=list(
+                last_values.get("committed_run_ids") or []
+            ),
+        )
+        if str(status) != "cancelled":
+            last_values["committed_run_ids"] = list(
+                persisted.get("committed_run_ids") or []
+            )
 
     yield {
         "type": "done",
@@ -418,7 +637,7 @@ def iter_manus_events(
         "answer": final,
         "final_answer": final,
         "plan": list(last_values.get("plan") or []),
-        "run_id": event_log.run_id,
+        "run_id": rid,
     }
 
 
@@ -446,7 +665,29 @@ def iter_manus_hitl_resume(
     task_store.mark_running(thread_id, thread_id=thread_id, title="(hitl resume)")
 
     graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
-    config = thread_config(thread_id, recursion_limit=max(settings.max_steps * 4, 24))
+    # 先读 checkpoint 里本轮 run_id，HITL 必须复用（禁止新发号导致消息打标与晋升不一致）
+    existing_run_id = ""
+    try:
+        snap = graph.get_state(thread_config(thread_id, checkpoint_path=db_path))
+        existing_run_id = str((snap.values or {}).get("run_id") or "").strip()
+    except Exception:  # noqa: BLE001
+        existing_run_id = ""
+    hitl_run_id = prepare_hitl_resume(thread_id, run_id=existing_run_id)
+
+    config = thread_config(
+        thread_id,
+        recursion_limit=max(settings.max_steps * 4, 24),
+        run_id=hitl_run_id,
+        checkpoint_path=db_path,
+    )
+    try:
+        # 同一次任务继续：保留 run_id；仅允许再次落盘
+        graph.update_state(
+            config,
+            {"run_id": hitl_run_id, "persist_run_done": False},
+        )
+    except Exception:  # noqa: BLE001 — 无 checkpoint 时忽略
+        pass
 
     yield {
         "type": "hitl_resumed",
@@ -454,23 +695,40 @@ def iter_manus_hitl_resume(
         "task_id": thread_id,
         "decision": decision,
         "note": note,
+        "run_id": hitl_run_id,
     }
 
     last_values: dict[str, Any] = {}
-    hitl_pending = False
     try:
         stream_iter = graph.stream(
             Command(resume={"decision": decision, "note": note}),
             config=config,
             stream_mode=["updates", "custom"],
         )
-        for ev in _consume_graph_stream(stream_iter, tid=thread_id, last_values=last_values):
+        for ev in _consume_graph_stream(
+            stream_iter,
+            tid=thread_id,
+            last_values=last_values,
+            run_id=hitl_run_id,
+        ):
             if ev.get("type") == "hitl_required":
-                hitl_pending = True
                 task_store.mark_finished(thread_id, status="waiting_hitl")
-            yield ev
-            if hitl_pending:
+                yield ev
                 return
+            if ev.get("type") == "cancelled":
+                yield ev
+                yield _finish_cancelled_run(
+                    tid=thread_id,
+                    last_values=last_values,
+                    user_prompt="(hitl resume)",
+                    persist_event_log=persist_event_log,
+                    task_store=task_store,
+                    run_id=hitl_run_id,
+                    graph=graph,
+                    config=config,
+                )
+                return
+            yield ev
     except Exception as exc:  # noqa: BLE001
         task_store.mark_finished(thread_id, status="error")
         yield {
@@ -478,6 +736,7 @@ def iter_manus_hitl_resume(
             "error": str(exc),
             "thread_id": thread_id,
             "task_id": thread_id,
+            "run_id": hitl_run_id,
         }
         return
 
@@ -505,8 +764,6 @@ def iter_manus_hitl_resume(
     if not final:
         final = "\n".join(logs) if logs else ""
     status = last_values.get("status", "completed")
-    task_store.mark_finished(thread_id, status=str(status))
-
     result_for_log = {
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
@@ -515,9 +772,26 @@ def iter_manus_hitl_resume(
         "messages": last_values.get("messages") or [],
         "final_answer": final,
     }
-    event_log = build_event_log_from_result(user_prompt="(hitl resume)", result=result_for_log)
-    if persist_event_log:
-        schedule_flush_events(event_log)
+    # P2：图内 persist_run 已落盘则跳过；原位置见 persist_run 模块头 #3
+    if not last_values.get("persist_run_done"):
+        persisted = RunLogMemory(hitl_run_id).flush_via_persist(
+            thread_id=thread_id,
+            user_prompt="(hitl resume)",
+            result=result_for_log,
+            task_store=task_store,
+            run_id=hitl_run_id,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=list(
+                last_values.get("suppressed_run_ids") or []
+            ),
+            existing_committed_run_ids=list(
+                last_values.get("committed_run_ids") or []
+            ),
+        )
+        if str(status) != "cancelled":
+            last_values["committed_run_ids"] = list(
+                persisted.get("committed_run_ids") or []
+            )
 
     yield {
         "type": "done",
@@ -529,7 +803,7 @@ def iter_manus_hitl_resume(
         "answer": final,
         "final_answer": final,
         "plan": list(last_values.get("plan") or []),
-        "run_id": event_log.run_id,
+        "run_id": hitl_run_id,
     }
 
 

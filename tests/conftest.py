@@ -13,8 +13,11 @@ from app.tasks.store import reset_task_store_singleton_for_tests
 def _disable_checkpoint_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path_factory):
     # 默认关 checkpointer / HITL；TaskStore 仍写入临时库，避免污染仓库 manus.sqlite
     # HITL 单测需自行 monkeypatch HITL_ENABLED=true 且开 checkpoint
+    # 产品默认 QUERY_REWRITE_ENABLED=true；单测默认关，避免 ScriptedChatModel 多耗一条改写回复
+    # QUERY-REWRITE 单测需自行 monkeypatch 为 true
     monkeypatch.setenv("CHECKPOINT_ENABLED", "false")
     monkeypatch.setenv("HITL_ENABLED", "false")
+    monkeypatch.setenv("QUERY_REWRITE_ENABLED", "false")
     task_db = tmp_path_factory.mktemp("tasks") / "test_tasks.sqlite"
     monkeypatch.setenv("CHECKPOINT_SQLITE_PATH", str(task_db))
     get_settings.cache_clear()

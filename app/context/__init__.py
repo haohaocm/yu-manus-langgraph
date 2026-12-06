@@ -12,6 +12,8 @@ from app.context.summary import (
     update_rolling_summary,
     visible_summary_text,
 )
+from app.context.memory_layers import SHORT_TERM_KEYS, short_term_reset_values
+from app.context.surface import filter_surface_messages, message_run_id
 from app.context.window import Turn, segment_turns, split_recent_older
 
 __all__ = [
@@ -21,6 +23,10 @@ __all__ = [
     "project_messages",
     "build_model_context",
     "ModelContextBuild",
+    "filter_surface_messages",
+    "message_run_id",
+    "SHORT_TERM_KEYS",
+    "short_term_reset_values",
     "Turn",
     "segment_turns",
     "split_recent_older",

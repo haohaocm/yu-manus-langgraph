@@ -6,7 +6,7 @@ Plan 领域包：解析步骤、注入格式化、硬进度推进、replan。
 """
 
 from app.plan.format_context import format_plan_context
-from app.plan.messages import first_user_text
+from app.plan.messages import effective_user_task, first_user_text
 from app.plan.models import Plan, StepStatus, clamp_step_index, iter_tool_results
 from app.classify import need_plan
 from app.plan.parse import parse_plan_output
@@ -33,6 +33,7 @@ __all__ = [
     "parse_plan_output",
     "format_plan_context",
     "first_user_text",
+    "effective_user_task",
     "tool_result_is_success",
     "advance_after_tools",
     "advance_one_success",

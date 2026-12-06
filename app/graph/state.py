@@ -6,14 +6,22 @@ from langgraph.graph.message import add_messages
 
 
 class ManusState(TypedDict):
-    """一次 Manus 运行的图状态（对齐 Java BaseAgent 字段）。"""
+    """
+    一次 Manus 运行的图状态（对齐 Java BaseAgent 字段）。
 
+    MEM-LAYERS：短期字段见 ``app.context.memory_layers.SHORT_TERM_KEYS``；
+    ``messages`` 为完整账本；``suppressed_run_ids`` / 滚动摘要属会话侧。
+    """
+
+    # —— 完整账本（过程可 append；结束晋升后进入会话表面）——
     # 对话与工具消息；add_messages 表示节点返回的 messages 会追加而非整表覆盖
     messages: Annotated[list, add_messages]
+    # 最大步数，对应 Java maxStep（会话/配置级，开跑写入）
+    max_steps: int
+
+    # —— 短期记忆（本轮 run；开跑/续聊由 short_term_reset_values 重置）——
     # 当前已执行的 reason 步数（从 1 递增）
     step: int
-    # 最大步数，对应 Java maxStep
-    max_steps: int
     # running：继续；其余为终态（见 app.graph.ending）
     # finished/error 为兼容旧值
     status: Literal[
@@ -52,8 +60,15 @@ class ManusState(TypedDict):
     plan_acceptance: NotRequired[list]
     # 任务级门禁最近一次结果
     last_task_verify: NotRequired[dict]
-    # HITL-DYN：同线程连续「人拒绝工具」次数（批准成功或 replan 后清零）
-    hitl_reject_count: NotRequired[int]
+    # SUBAGENT-EXP：最近一次 explore_codebase 报告（摘要/路径等）
+    explore_last_report: NotRequired[dict]
+    # QUERY-REWRITE：整理后的有效任务文本与元数据（供 plan_clf/plan）
+    query_rewrite_text: NotRequired[str]
+    query_rewrite_need_clarify: NotRequired[bool]
+    query_rewrite_clarify_question: NotRequired[str]
+    query_rewrite_source: NotRequired[str]
+    query_rewrite_reason: NotRequired[str]
+    query_rewrite_confidence: NotRequired[str]
     # PLAN-CLF：入口分流结论（供路由与日志）
     plan_clf_need: NotRequired[bool]
     plan_clf_reason: NotRequired[str]
@@ -61,8 +76,20 @@ class ManusState(TypedDict):
     plan_clf_confidence: NotRequired[str]
     # 可选关键产物：[{path, text?}, ...]
     plan_verify_files: NotRequired[list]
+    # 本轮开跑身份（INGRESS 写入；persist_run 落盘用）
+    run_id: NotRequired[str]
+    # 图内 persist_run 是否已落盘（防 manus 成功路径双写）
+    persist_run_done: NotRequired[bool]
+
+    # —— 会话侧（跨轮；续聊不重置）——
+    # HITL-DYN：同线程连续「人拒绝工具」次数（批准成功或 replan 后清零）
+    hitl_reject_count: NotRequired[int]
     # 滚动摘要；已吸收最大 turn.index（-1=尚未）；待 LLM 压缩的规则事实
     rolling_summary: NotRequired[str]
     summary_through_turn: NotRequired[int]
     summary_pending_rules: NotRequired[str]
     summary_pending_turn_count: NotRequired[int]
+    # ATTEMPT-HIST：对表面历史隐藏的 run_id 列表（取消收尾写入；总历史仍保留）
+    suppressed_run_ids: NotRequired[list[str]]
+    # MEM-LAYERS：已晋升进会话表面的 run_id 列表（正常结束写入；续聊保留）
+    committed_run_ids: NotRequired[list[str]]

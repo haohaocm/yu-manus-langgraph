@@ -66,6 +66,7 @@ _READONLY_TOOLS = frozenset(
         "list_dir",
         "grep",
         "semantic_search",
+        "explore_codebase",
         "mcp_list_tools",
         "mcp_tool_schema",
     }

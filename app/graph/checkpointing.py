@@ -85,9 +85,26 @@ def new_thread_id() -> str:
     return str(uuid.uuid4())
 
 
-def thread_config(thread_id: str, *, recursion_limit: int | None = None) -> dict[str, Any]:
-    """LangGraph ``invoke`` / ``get_state`` 用的 config。"""
-    cfg: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+def thread_config(
+    thread_id: str,
+    *,
+    recursion_limit: int | None = None,
+    run_id: str | None = None,
+    checkpoint_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    LangGraph ``invoke`` / ``get_state`` 用的 config。
+
+    可选 ``run_id`` / ``checkpoint_path`` 供图内 persist_run 与 task_store 对齐。
+    """
+    conf: dict[str, Any] = {"thread_id": thread_id}
+    rid = (run_id or "").strip()
+    if rid:
+        conf["run_id"] = rid
+    path = (checkpoint_path or "").strip()
+    if path:
+        conf["checkpoint_path"] = path
+    cfg: dict[str, Any] = {"configurable": conf}
     if recursion_limit is not None:
         cfg["recursion_limit"] = recursion_limit
     return cfg

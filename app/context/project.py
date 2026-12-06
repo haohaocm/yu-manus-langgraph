@@ -14,6 +14,7 @@ from app.context.summary import (
     advance_rolling_summary,
     visible_summary_text,
 )
+from app.context.surface import filter_surface_messages
 from app.context.window import (
     flatten_turns,
     peel_first_user,
@@ -38,6 +39,9 @@ def project_messages(
     messages: list[BaseMessage],
     *,
     max_turns: int = 5,
+    suppressed_run_ids: list[str] | None = None,
+    committed_run_ids: list[str] | None = None,
+    current_run_id: str = "",
 ) -> list[BaseMessage]:
     """
     最小投影：保留首条用户问题 + 最近 ``max_turns`` 个模型回合原文。
@@ -48,6 +52,9 @@ def project_messages(
         messages,
         max_turns=max_turns,
         summary_enabled=False,
+        suppressed_run_ids=suppressed_run_ids,
+        committed_run_ids=committed_run_ids,
+        current_run_id=current_run_id,
     )
     return list(built.messages)
 
@@ -65,13 +72,23 @@ def build_model_context(
     summary_pending_rules: str = "",
     summary_pending_turn_count: int = 0,
     llm: BaseChatModel | Any | None = None,
+    suppressed_run_ids: list[str] | None = None,
+    committed_run_ids: list[str] | None = None,
+    current_run_id: str = "",
 ) -> ModelContextBuild:
     """
     组装本轮喂给模型的历史窗口（不含 System / NEXT_STEP）。
 
     顺序：可选「摘要+pointers」上下文消息 → 首条用户问题 → 近窗原文。
     若开启摘要，会对 ``older`` 做增量滚动摘要（规则立即可见，LLM 按批压缩）。
+    MEM-LAYERS：先按 suppress +（可选）committed∪当前 run 过滤，再切近窗。
     """
+    messages = filter_surface_messages(
+        messages,
+        suppressed_run_ids,
+        committed_run_ids=committed_run_ids,
+        current_run_id=current_run_id,
+    )
     if not messages:
         return ModelContextBuild(
             messages=(),

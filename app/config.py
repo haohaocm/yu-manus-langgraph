@@ -54,6 +54,16 @@ class Settings(BaseSettings):
     # PLAN-CLF：hybrid=规则高置信定案否则 LLM；rules=仅规则；llm=仅短调用
     plan_clf_mode: str = "hybrid"
 
+    # QUERY-REWRITE：入口提问整理（normalize+rules+llm）；false 时节点直通原文
+    query_rewrite_enabled: bool = True
+
+    # SUBAGENT-EXP：Explore 小 Agent 内 ReAct 最大工具轮次（默认 8）
+    explore_max_steps: int = 8
+    # Explore 内多 query 并行检索（E4）；默认关
+    explore_parallel_search: bool = False
+    # 大/小检索路由：rules=仅规则（默认，不调 LLM）；llm=仅短调用；hybrid=高置信规则否则 LLM
+    search_route_mode: str = "rules"
+
     # 重规划：同一 run 内最多进入 replan 节点的次数（达到后失败不再整表换计划）
     plan_max_replans: int = 2
     # 验证环：同一步评价失败最多几次后标 failed（再走 replan）；默认 3

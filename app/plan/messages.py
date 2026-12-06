@@ -1,4 +1,4 @@
-"""从对话 messages 中提取与 plan 相关的用户原文。"""
+"""从对话 messages / state 中提取与 plan、分类相关的用户任务文本。"""
 
 from __future__ import annotations
 
@@ -23,3 +23,15 @@ def first_user_text(messages: list) -> str:
             continue
         return text
     return ""
+
+
+def effective_user_task(state: dict) -> str:
+    """
+    取下游应阅读的有效任务文本：优先 query_rewrite_text，否则首条用户原文。
+
+    供 plan_clf / plan 等节点在 QUERY-REWRITE 之后使用。
+    """
+    rewritten = str(state.get("query_rewrite_text") or "").strip()
+    if rewritten:
+        return rewritten
+    return first_user_text(list(state.get("messages") or []))

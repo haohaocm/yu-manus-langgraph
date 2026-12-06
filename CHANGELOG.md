@@ -1,6 +1,27 @@
 # Changelog
 
-> 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.01`），与日历对齐便于日记式发布。
+> 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.06`），与日历对齐便于日记式发布。
+
+## 1.12.6 — 2026-12-06
+
+自 1.11.30 起：入图管道、取消与 run 身份、Explore、提问整理、结束收尾与三类记忆门面。
+
+### 新增 / 强化
+
+- **QUERY-REWRITE**：`app/rewrite/`（normalize + rules + llm）；图 `START → query_rewrite → plan_clf`；可关；SSE 露出整理字段
+- **FE-OPT / FE-STOP / FE-STITCH**：`/stream` 中文可观测卡片、真取消、Enter/Shift+Enter + 500ms 组句
+- **SUBAGENT-EXP**：Explore 只读小 Agent；`explore_codebase`；路由 / 并行配置
+- **STOP-RUN + INGRESS-PRE + RUN-ID**：图外开跑管道；协作取消；后端发 `run_id`；`/agent/cancel`
+- **GRAPH-PHASES**：图内 `persist_run`；过程 EventLog 缓冲，结束统一 flush
+- **ATTEMPT-HIST**：取消轮 `suppressed_run_ids`；消息打标；表面历史过滤
+- **MEM-LAYERS + MEM-FACADES**：短期 / 会话（`committed_run_ids`）/ 运行日志契约；门面 `ShortTermMemory` / `SessionMemory` / `RunLogMemory` 挂 ingress、persist、reason、manus
+- **HITL**：续跑复用原 `run_id`，不误清本轮 EventLog 缓冲
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.6.md`](doc/development/平台完成情况-v1.12.6.md)
+- 本轮日志：[`doc/records/2026-12-06-工作与学习日志.md`](doc/records/2026-12-06-工作与学习日志.md)
+- 下一意向：LONG-MEM / CRED-SCORE / PRIV-FILTER / CA-8（见待办）
 
 ## 1.11.30 — 2026-11-30
 

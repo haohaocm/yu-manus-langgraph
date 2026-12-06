@@ -2,24 +2,27 @@
 
 用 **LangGraph** 实现的 Cursor 类 Agent（YuManus 路线）：可检索、可改文件、可跑命令、可计划、可断点、可 SSE、可 HITL、可固定题评测。
 
-**版本：** `0.0.1`  
-**完成情况：** [`doc/development/平台完成情况-v0.0.1.md`](doc/development/平台完成情况-v0.0.1.md)  
+**版本：** `1.12.6`  
+**完成情况：** [`doc/development/平台完成情况-v1.12.6.md`](doc/development/平台完成情况-v1.12.6.md)  
 **每日待办：** [`doc/development/待办清单.md`](doc/development/待办清单.md)  
-**启动清单：** [`doc/development/项目启动清单.md`](doc/development/项目启动清单.md)
+**启动清单：** [`doc/development/项目启动清单.md`](doc/development/项目启动清单.md)  
+**变更：** [`CHANGELOG.md`](CHANGELOG.md)
 
-## 功能一览（v0.0.1）
+## 功能一览（1.12.6）
 
 | 能力 | 说明 |
 |------|------|
-| Agent 图 | Plan（可选）→ reason ⇄ tools → summarize |
+| Agent 图 | rewrite → plan_clf → Plan（可选）→ reason ⇄ tools → summarize → persist_run |
 | 写/改文件 | 沙箱内 `write_file` / `str_replace`（默认工作区 `artifacts/agent_workspace`） |
 | Shell | 受控 `run_shell` |
-| 检索 | hybrid + `semantic_search`（需 bge） |
-| 流式 | SSE 节点事件 + summarize 正文 token（`/stream`） |
-| HITL | 写文件/shell 前人工批准/拒绝 |
+| 检索 | hybrid + `semantic_search`；Explore 只读子代理 |
+| 流式 | SSE 节点事件 + summarize token；`/stream` 续聊 / Stop / 组句 |
+| HITL | 写文件/shell/MCP 审批；续跑复用 `run_id` |
+| 记忆 | 短期 / 会话晋升 / 运行日志；门面三类管理类 |
+| 取消 | `/agent/cancel` + 协作停；取消轮不进表面历史 |
 | 评测 | `python -m evals.ca7.run_ca7` |
 
-**产品壳：** 暂用现有 `/stream` 试玩页；后续前端优化见待办 **FE-OPT**（中）。
+**产品壳：** 暂用 `/stream`；CA-8 仍⏸。
 
 ## 快速开始
 

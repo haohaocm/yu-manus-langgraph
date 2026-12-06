@@ -15,6 +15,7 @@ from app.tools.shell_tools import run_shell
 from app.tools.mcp_client import McpGatewayClient
 from app.tools.mcp_dynamic import make_mcp_dynamic_tools
 from app.tools.search_tools import semantic_search
+from app.tools.explore_tools import explore_codebase
 from app.hitl.gate import wrap_tools_with_hitl
 from app.tools.tool_result_store import maybe_persist_tool_result
 
@@ -53,6 +54,7 @@ def load_agent_tools(
         str_replace,
         run_shell,
         semantic_search,
+        explore_codebase,
     ]
 
     if s.mcp_enabled:

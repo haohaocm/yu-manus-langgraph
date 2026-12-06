@@ -44,6 +44,7 @@ LIGHT_READ_TOOLS: frozenset[str] = frozenset(
         "grep",
         "list_dir",
         "semantic_search",
+        "explore_codebase",
         "echo",
         "add",
         "mcp_tool_schema",
