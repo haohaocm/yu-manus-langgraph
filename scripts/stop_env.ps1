@@ -32,10 +32,11 @@ if ($AlsoApp) {
     try {
         $conns = Get-NetTCPConnection -LocalPort 8200 -State Listen -ErrorAction SilentlyContinue
         foreach ($c in $conns) {
-            $pid = $c.OwningProcess
-            if ($pid) {
-                Write-Host "[STOP] PID $pid on :8200"
-                Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue
+            # 勿用 $PID：PowerShell 只读当前进程 id
+            $procId = $c.OwningProcess
+            if ($procId) {
+                Write-Host "[STOP] PID $procId on :8200"
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
             }
         }
         if (-not $conns) { Write-Host "[SKIP] nothing listening on :8200" }
