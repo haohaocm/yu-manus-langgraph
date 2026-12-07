@@ -93,3 +93,7 @@ class ManusState(TypedDict):
     suppressed_run_ids: NotRequired[list[str]]
     # MEM-LAYERS：已晋升进会话表面的 run_id 列表（正常结束写入；续聊保留）
     committed_run_ids: NotRequired[list[str]]
+    # CRED-SCORE：本轮检索等证据的可信度旁路（工具后处理追加）
+    evidence_creds: NotRequired[list]
+    # ERR-1：本轮工具契约失败摘要（tools 后处理覆盖写入）
+    last_tool_errors: NotRequired[list]

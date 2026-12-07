@@ -137,6 +137,17 @@ class Settings(BaseSettings):
     # CE-6 hybrid：embedding 权重 alpha；BM25 权重为 1-alpha
     hybrid_alpha: float = 0.5
 
+    # CRED-SCORE：工具结果统一可信度评估（rules；默认开）
+    cred_score_enabled: bool = True
+    cred_high_score_threshold: float = 0.55
+    cred_low_score_threshold: float = 0.15
+    # 可选来源白/黑名单（逗号分隔；命中 source 字段时用）
+    cred_source_allowlist: str = ""
+    cred_source_blocklist: str = ""
+
+    # ERR-1：工具契约失败摘要回喂（默认开；false 则不写 last_tool_errors / 不拼块）
+    tool_failure_feedback_enabled: bool = True
+
 
 @lru_cache
 def get_settings() -> Settings:

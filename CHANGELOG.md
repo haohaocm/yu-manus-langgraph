@@ -1,6 +1,22 @@
 # Changelog
 
-> 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.06`），与日历对齐便于日记式发布。
+> 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
+
+## 1.12.7 — 2026-12-07
+
+证据可信度 + 工具失败回喂；reason 流程文档。
+
+### 新增 / 强化
+
+- **CRED-SCORE**：规则打分 `credibility.py`；统一 `evaluate_tool_evidence`；tools 后处理标注检索命中 `[cred=…]`；reason 极薄用法提示
+- **ERR-1**：`tool_failure_feedback`；`last_tool_errors`；reason 拼 `[tool_failed]`（≠ VERIFY / 瞬时重试）
+- **文档**：[`reason节点执行流程.md`](doc/knowledge/reason节点执行流程.md)（整节点 + next_prompt 拼块图）
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.7.md`](doc/development/平台完成情况-v1.12.7.md)
+- 本轮日志：[`doc/records/2026-12-07-工作与学习日志.md`](doc/records/2026-12-07-工作与学习日志.md)
+- 下一意向：BOX-REC / PRIV-FILTER / CRED-LLM / LONG-MEM
 
 ## 1.12.6 — 2026-12-06
 

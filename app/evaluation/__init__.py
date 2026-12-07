@@ -17,6 +17,13 @@ from app.evaluation.evaluate import (
 )
 from app.evaluation.error_class import ErrorClass, classify_tool_outcome
 from app.evaluation.llm_judge import parse_llm_judge_output, run_llm_judge
+from app.evaluation.tool_failure_feedback import (
+    build_tool_failure_record,
+    build_tool_failure_records,
+    format_tool_failed_block,
+    hint_for_tool_failure,
+    truncate_failure_text,
+)
 from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.evaluation.verify_loop import update_plan_after_tools_with_eval
 from app.evaluation.verify_task import VerifyTaskResult, verify_task
@@ -33,6 +40,11 @@ __all__ = [
     "ErrorClass",
     "classify_tool_outcome",
     "retry_transient_tool_messages",
+    "build_tool_failure_record",
+    "build_tool_failure_records",
+    "format_tool_failed_block",
+    "hint_for_tool_failure",
+    "truncate_failure_text",
     "LIGHT_READ_TOOLS",
     "HEAVY_ACCEPTANCE_TYPES",
     "is_light_read_tool",

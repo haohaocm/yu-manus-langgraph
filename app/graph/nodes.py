@@ -11,9 +11,14 @@ from langgraph.config import get_stream_writer
 from langgraph.prebuilt import ToolNode
 
 from app.config import get_settings
+from app.context.credibility import apply_cred_to_tool_messages, format_cred_usage_hint
 from app.context.dump import dump_projected_messages
 from app.context.memories import SessionMemory
 from app.context.project import build_model_context
+from app.evaluation.tool_failure_feedback import (
+    build_tool_failure_records,
+    format_tool_failed_block,
+)
 from app.graph.ending import (
     TERMINAL,
     on_budget_exceeded,
@@ -205,8 +210,23 @@ def make_reason_node(model: BaseChatModel, tools: list):
                 f"[verify_task_failed] reason={last_tv.get('reason')} "
                 f"checks={last_tv.get('checks')}"
             )
+        # C3 极薄：仅当近窗已有 cred 标记时加一句用法（分策在 tools 后处理）
+        cred_hint = format_cred_usage_hint(ctx.messages)
+        # ERR-1：工具契约失败结构化回喂（历史里已有 ToolMessage；此处只加短块）
+        tool_fail_block = format_tool_failed_block(
+            list(state.get("last_tool_errors") or [])
+        )
         chunks = [
-            c for c in (plan_ctx, eval_block, task_block, NEXT_STEP_PROMPT) if c
+            c
+            for c in (
+                plan_ctx,
+                eval_block,
+                task_block,
+                tool_fail_block,
+                cred_hint,
+                NEXT_STEP_PROMPT,
+            )
+            if c
         ]
         next_prompt = "\n\n".join(chunks)
         invoke_messages = [
@@ -295,7 +315,26 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
                     rebuilt.append(m)
             messages = rebuilt
 
+        # CRED-SCORE：统一评估入口（tools 后处理；reason 不背分策）
+        cred_patch: list = []
+        if bool(settings.cred_score_enabled):
+            messages, cred_patch = apply_cred_to_tool_messages(
+                messages,
+                settings=settings,
+            )
+            tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+
+        # ERR-1：瞬时重试之后，整理本轮工具契约失败（本轮覆盖 last_tool_errors）
+        fail_records: list = []
+        if bool(getattr(settings, "tool_failure_feedback_enabled", True)):
+            fail_records = build_tool_failure_records(tool_msgs)
+
         updates: dict = {"messages": messages, "step_logs": logs, "status": "running"}
+        if cred_patch:
+            prev_creds = list(state.get("evidence_creds") or [])
+            updates["evidence_creds"] = prev_creds + cred_patch
+        # 每轮覆盖：有失败则写入，无失败则清空，避免陈旧摘要误导 reason
+        updates["last_tool_errors"] = list(fail_records)
 
         # 优先从本轮 AI 的 terminate 参数取 outcome（比解析返回串更稳）
         terminate_args = _last_terminate_args(state.get("messages") or [])
