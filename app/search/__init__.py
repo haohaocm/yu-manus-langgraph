@@ -39,6 +39,14 @@ from app.search.hybrid import (
     save_hybrid_index,
     search_hybrid,
 )
+from app.search.incremental import (
+    DirtyPathSet,
+    clear_dirty,
+    mark_dirty,
+    peek_dirty,
+    refresh_hybrid_for_paths,
+    take_dirty,
+)
 from app.search.index import (
     Bm25Index,
     SearchHit,
@@ -86,4 +94,10 @@ __all__ = [
     "save_hybrid_index",
     "build_and_save_hybrid",
     "search_hybrid",
+    "DirtyPathSet",
+    "mark_dirty",
+    "take_dirty",
+    "peek_dirty",
+    "clear_dirty",
+    "refresh_hybrid_for_paths",
 ]

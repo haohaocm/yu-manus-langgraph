@@ -52,7 +52,7 @@ When a "Current task plan" block is present above:
 When the task involves the local workspace or source/docs under WORKSPACE_ROOT:
 Tool routing (pick by intent; do not call tools just to use them):
 1. Exact symbol / error string / API name (e.g. PathSandboxError, resolve_safe) → prefer `grep`.
-2. Natural-language / topical / "how does X work" / "where is this explained" → prefer `semantic_search` (query is meaning text, NOT a folder path; default top_k=5; avoid rebuild unless files clearly changed).
+2. Natural-language / topical / "how does X work" / "where is this explained" → prefer `semantic_search` (query is meaning text, NOT a folder path; default top_k=5; after your own write_file/str_replace, search is usually fresh—use rebuild=true only for full rescan or edits made outside those tools).
 3. Broad multi-hop exploration (whole module/repo, call chains, "find all usages", 梳理/摸清架构) → `explore_codebase` with a clear goal; it runs a read-only sub-explore and returns a short summary + paths. Do not use it for a single known file.
 4. You already have a reliable path from a tool result → `read_file` (use offset/limit for long files).
 5. Unknown directory layout → `list_dir` first; never invent paths.
@@ -65,12 +65,17 @@ Tool routing (pick by intent; do not call tools just to use them):
 12. Do not use `run_shell` for reading file contents (use `read_file` / `grep`) or for destructive system actions (delete disks, format, kill unrelated processes). Prefer safe, task-scoped commands.
 13. Small talk, pure arithmetic, or questions unrelated to the workspace → do not call workspace search/read/write/shell tools.
 
+Tool-call batching (ordering; runtime also path-schedules):
+- Prefer parallel tool calls for independent reads (multiple `read_file` / `grep` / searches with no write dependency).
+- If a later tool needs the result of a write (e.g. `list_dir` / `read_file` on a path you just created or edited), prefer the next reason step after the write succeeds, or accept that the runtime may run writes before dependent reads in the same step.
+- Prefer finishing file writes/replaces before `run_shell` verification in a later step when the shell must see those files.
+
 Also:
 - Do not invent file paths or file contents; only use tool results.
 - Paths are relative to the workspace root (WORKSPACE_ROOT).
 - For new deliverables (essays, reports, scratch files), prefer a subpath like `outputs/filename.ext` instead of dumping at the workspace root.
 - Never write outside the workspace; if a tool returns `error:`, fix the path/args or choose another tool.
-- `semantic_search` searches the pre-built / lazily built hybrid index of that workspace (or corpus mode if configured). Edits do not auto-rebuild the index; use rebuild only when search must see fresh file text.
+- `semantic_search` uses the hybrid index for that workspace (or corpus mode). Successful `write_file`/`str_replace` mark paths dirty and the next search incrementally refreshes them (SEARCH_INCREMENTAL). Prefer not using `rebuild=true` after every edit; reserve full rebuild for stale index after shell/external edits.
 - If a tool result starts with `[tool_result_persisted]`, the full output was saved to `path=...`; use `read_file` on that path when you need more than the preview.
 - If you see a `[context_projection]` block (rolling summary / pending facts / recoverable pointers), treat it as compressed earlier history; use `read_file` on listed paths when you need details, and do not invent missing text.
 

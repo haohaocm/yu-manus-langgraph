@@ -12,7 +12,29 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
-from app.tools.path_sandbox import PathSandboxError, resolve_safe
+from app.search.incremental import mark_dirty, normalize_index_path
+from app.tools.path_lock import locked_write
+from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+
+
+def _maybe_mark_search_dirty(
+    path: str,
+    target: Path,
+    *,
+    root: Path | None,
+    settings: Settings | None,
+) -> None:
+    """写盘成功后登记检索脏路径（``SEARCH_INCREMENTAL`` 开启时）。"""
+    s = settings or get_settings()
+    if not bool(getattr(s, "search_incremental", True)):
+        return
+    base = (root if root is not None else get_workspace_root(s)).resolve()
+    try:
+        rel = target.resolve().relative_to(base).as_posix()
+    except ValueError:
+        rel = normalize_index_path(path)
+    if rel:
+        mark_dirty(rel)
 
 _BAK_SUFFIX = ".ca1.bak"
 
@@ -88,19 +110,21 @@ def write_text_safe(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if target.exists() and target.is_dir():
-        return f"error: path is a directory: {path}"
+    with locked_write([target], settings=settings):
+        if target.exists() and target.is_dir():
+            return f"error: path is a directory: {path}"
 
-    do_bak = _backup_enabled(settings, backup)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        bak_name = _maybe_backup(target, enabled=do_bak)
-        raw = content.encode("utf-8")
-        target.write_bytes(raw)
-    except OSError as exc:
-        return f"error: cannot write {path}: {exc}"
+        do_bak = _backup_enabled(settings, backup)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            bak_name = _maybe_backup(target, enabled=do_bak)
+            raw = content.encode("utf-8")
+            target.write_bytes(raw)
+        except OSError as exc:
+            return f"error: cannot write {path}: {exc}"
 
-    return f"ok path={path} bytes={len(raw)} backup={bak_name}"
+        _maybe_mark_search_dirty(path, target, root=root, settings=settings)
+        return f"ok path={path} bytes={len(raw)} backup={bak_name}"
 
 
 def str_replace_safe(
@@ -132,51 +156,54 @@ def str_replace_safe(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if not target.exists():
-        return f"error: path does not exist: {path}"
-    if not target.is_file():
-        return f"error: not a file: {path}"
+    with locked_write([target], settings=settings):
+        if not target.exists():
+            return f"error: path does not exist: {path}"
+        if not target.is_file():
+            return f"error: not a file: {path}"
 
-    try:
-        raw = target.read_bytes()
-    except OSError as exc:
-        return f"error: cannot read {path}: {exc}"
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            return f"error: cannot read {path}: {exc}"
 
-    if b"\x00" in raw[:8000]:
-        return f"error: refuses binary file: {path}"
+        if b"\x00" in raw[:8000]:
+            return f"error: refuses binary file: {path}"
 
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return f"error: file is not valid UTF-8: {path}"
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return f"error: file is not valid UTF-8: {path}"
 
-    count = text.count(old)
-    if count == 0:
-        return f"error: old text not found in {path}"
-    if not replace_all and count > 1:
+        count = text.count(old)
+        if count == 0:
+            return f"error: old text not found in {path}"
+        if not replace_all and count > 1:
+            return (
+                f"error: old text found {count} times in {path}; "
+                "pass replace_all=true to replace all, or make old unique"
+            )
+
+        updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        limit = _max_write_bytes(settings, max_write_bytes)
+        bad = _reject_content(updated, max_bytes=limit)
+        if bad:
+            return bad
+
+        do_bak = _backup_enabled(settings, backup)
+        try:
+            bak_name = _maybe_backup(target, enabled=do_bak)
+            out = updated.encode("utf-8")
+            target.write_bytes(out)
+        except OSError as exc:
+            return f"error: cannot write {path}: {exc}"
+
+        _maybe_mark_search_dirty(path, target, root=root, settings=settings)
         return (
-            f"error: old text found {count} times in {path}; "
-            "pass replace_all=true to replace all, or make old unique"
+            f"ok path={path} bytes={len(out)} "
+            f"replacements={count if replace_all else 1} "
+            f"backup={bak_name}"
         )
-
-    updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    limit = _max_write_bytes(settings, max_write_bytes)
-    bad = _reject_content(updated, max_bytes=limit)
-    if bad:
-        return bad
-
-    do_bak = _backup_enabled(settings, backup)
-    try:
-        bak_name = _maybe_backup(target, enabled=do_bak)
-        out = updated.encode("utf-8")
-        target.write_bytes(out)
-    except OSError as exc:
-        return f"error: cannot write {path}: {exc}"
-
-    return (
-        f"ok path={path} bytes={len(out)} replacements={count if replace_all else 1} "
-        f"backup={bak_name}"
-    )
 
 
 @tool

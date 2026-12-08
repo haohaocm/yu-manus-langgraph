@@ -2,6 +2,25 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.8 — 2026-12-08
+
+写项目能力加固：路径感知并行、写后增量索引、工作区文档；算法评测目录；晚间联调（shell HITL 仍为自动跑测卡点）。
+
+### 新增 / 强化
+
+- **工具路径感知并行**：`tool_batch_scheduler` 切批 + `path_lock` 读写锁；`TOOL_BATCH_PATH_AWARE` / `TOOL_PATH_LOCK`
+- **IDX-INC**：`incremental.py` 脏路径 + `refresh_hybrid_for_paths`；写工具打标、搜入口懒刷新；`SEARCH_INCREMENTAL`
+- **HITL 写信任**：根内 `write_file`/`str_replace` 免批（`HITL_TRUST_WORKSPACE_WRITES`）
+- **WS-DEV-DOC**：[`用本Agent开发真实项目.md`](doc/knowledge/用本Agent开发真实项目.md)
+- **EVAL-CODE**：`evals/algo/` 约 30 题 + `tests/test_algo_catalog.py`
+- **联调**：算法「两数之和」写文件+自测（批准 shell 后 completed）；mcp-java 切流旁路验证
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.8.md`](doc/development/平台完成情况-v1.12.8.md)
+- 晚间结果：[`doc/records/2026-12-08-晚间联调测试结果.md`](doc/records/2026-12-08-晚间联调测试结果.md)
+- 下一意向：**HITL-SHELL-TRUST**（计划已备）/ 全自动算法 dogfood / LIVE-MCP
+
 ## 1.12.7 — 2026-12-07
 
 证据可信度 + 工具失败回喂；reason 流程文档。

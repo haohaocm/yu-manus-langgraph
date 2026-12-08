@@ -13,6 +13,7 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
+from app.tools.path_lock import locked_shell
 from app.tools.path_sandbox import PathSandboxError, resolve_safe
 
 
@@ -59,57 +60,58 @@ def run_shell_safe(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if not cwd.exists():
-        return f"error: working_directory does not exist: {working_directory}"
-    if not cwd.is_dir():
-        return f"error: working_directory is not a directory: {working_directory}"
+    with locked_shell(settings=settings):
+        if not cwd.exists():
+            return f"error: working_directory does not exist: {working_directory}"
+        if not cwd.is_dir():
+            return f"error: working_directory is not a directory: {working_directory}"
 
-    timeout = _timeout_sec(settings, timeout_sec)
-    out_limit = _max_output_chars(settings, max_output_chars)
-    timed_out = False
-    exit_code = -1
-    stdout = ""
-    stderr = ""
-
-    try:
-        completed = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-        exit_code = int(completed.returncode)
-        stdout = completed.stdout or ""
-        stderr = completed.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
+        timeout = _timeout_sec(settings, timeout_sec)
+        out_limit = _max_output_chars(settings, max_output_chars)
+        timed_out = False
         exit_code = -1
-        stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (
-            exc.stdout.decode("utf-8", errors="replace") if exc.stdout else ""
-        )
-        stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else (
-            exc.stderr.decode("utf-8", errors="replace") if exc.stderr else ""
-        )
-        stderr = (stderr + f"\n[timed out after {timeout}s]").strip()
-    except OSError as exc:
-        return f"error: cannot run command: {exc}"
+        stdout = ""
+        stderr = ""
 
-    stdout, _ = _clip(stdout, out_limit)
-    stderr, _ = _clip(stderr, out_limit)
+        try:
+            completed = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+            exit_code = int(completed.returncode)
+            stdout = completed.stdout or ""
+            stderr = completed.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            exit_code = -1
+            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (
+                exc.stdout.decode("utf-8", errors="replace") if exc.stdout else ""
+            )
+            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else (
+                exc.stderr.decode("utf-8", errors="replace") if exc.stderr else ""
+            )
+            stderr = (stderr + f"\n[timed out after {timeout}s]").strip()
+        except OSError as exc:
+            return f"error: cannot run command: {exc}"
 
-    lines = [
-        f"ok exit_code={exit_code} timed_out={str(timed_out).lower()} "
-        f"cwd={working_directory} command={cmd!r}",
-        "--- stdout ---",
-        stdout if stdout else "(empty)",
-        "--- stderr ---",
-        stderr if stderr else "(empty)",
-    ]
-    return "\n".join(lines)
+        stdout, _ = _clip(stdout, out_limit)
+        stderr, _ = _clip(stderr, out_limit)
+
+        lines = [
+            f"ok exit_code={exit_code} timed_out={str(timed_out).lower()} "
+            f"cwd={working_directory} command={cmd!r}",
+            "--- stdout ---",
+            stdout if stdout else "(empty)",
+            "--- stderr ---",
+            stderr if stderr else "(empty)",
+        ]
+        return "\n".join(lines)
 
 
 @tool

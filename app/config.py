@@ -46,10 +46,18 @@ class Settings(BaseSettings):
 
     # CA-6 HITL：总开关。false 时 policy 全部 allow_auto（S3 接闸后才真正改执行路径）
     hitl_enabled: bool = True
+    # 工作根内 write_file/str_replace 信任免批（true=默认信任 WORKSPACE_ROOT 内写入）
+    # 路径出逃仍 need_approve；执行层沙箱仍可能拒绝根外写出
+    hitl_trust_workspace_writes: bool = True
     # HITL-DYN D4：同线程连续人拒达阈值 → 标 failed 走 replan；false 则只回喂 error
     hitl_reject_replan: bool = True
     # 连续拒绝次数阈值（默认 3）
     hitl_reject_replan_threshold: int = 3
+
+    # 工具路径感知切批：同轮 tool_calls 按路径冲突分批，批间顺序、批内可并行
+    tool_batch_path_aware: bool = True
+    # L3 执行期路径读写锁（与切批互补；跨批/重试仍互斥）
+    tool_path_lock: bool = True
 
     # PLAN-CLF：hybrid=规则高置信定案否则 LLM；rules=仅规则；llm=仅短调用
     plan_clf_mode: str = "hybrid"
@@ -136,6 +144,10 @@ class Settings(BaseSettings):
 
     # CE-6 hybrid：embedding 权重 alpha；BM25 权重为 1-alpha
     hybrid_alpha: float = 0.5
+    # IDX-INC：写后按脏 path 增量刷新（P3 挂接；false=仅靠 rebuild）
+    search_incremental: bool = True
+    # 增量刷新后是否落盘 chunks/vectors（P2 refresh 使用）
+    search_inc_persist: bool = True
 
     # CRED-SCORE：工具结果统一可信度评估（rules；默认开）
     cred_score_enabled: bool = True

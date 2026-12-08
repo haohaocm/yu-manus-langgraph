@@ -19,7 +19,9 @@ HITL 编程可以想成两段：
 - ``need_approve``：必须人工确认后才执行（写文件、普通 shell）
 - ``hard_deny``：连审批页都不给，直接拒绝（毁灭性命令）
 
-S0 拍板（摘要）：写文件一律要批；shell 黑名单硬拒、其余要批；只读自动。
+S0 拍板（摘要）：写文件默认要批；shell 黑名单硬拒、其余要批；只读自动。
+后续：``HITL_TRUST_WORKSPACE_WRITES`` 开启时，工作根内写盘可 allow_auto；
+路径出逃则 need_approve（人批后执行层沙箱仍可能拒绝根外写出）。
 ==============================================================================
 """
 
@@ -29,7 +31,10 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Mapping
+
+from app.tools.path_sandbox import PathSandboxError, resolve_safe
 
 
 class HitlDecision(str, Enum):
@@ -351,11 +356,61 @@ def _classify_mcp_gateway(
     return _classify_by_args_and_schema(inner, nested, schema=schema, default_risk="mcp")
 
 
+def _classify_write_tool(
+    tool_name: str,
+    path: str,
+    *,
+    trust_workspace_writes: bool,
+    workspace_root: Path | None = None,
+) -> HitlVerdict:
+    """
+    判定写盘工具：信任开关开且路径在工作根内 → 免批；否则要批（含路径出逃）。
+
+    出逃走 need_approve 而非 hard_deny：给人看清越界意图；真正写出仍受 path_sandbox 约束。
+    """
+    path = (path or "").strip()
+    if not trust_workspace_writes:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason=f"write tool {tool_name} requires approval"
+            + (f" (path={path})" if path else ""),
+            risk="write",
+        )
+    if not path:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason=f"write tool {tool_name}: empty path requires approval",
+            risk="write",
+        )
+    try:
+        resolve_safe(path, root=workspace_root)
+    except PathSandboxError as exc:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason=(
+                f"write tool {tool_name}: path outside workspace requires approval "
+                f"(path={path}; {exc})"
+            ),
+            risk="write",
+        )
+    return HitlVerdict(
+        decision=HitlDecision.ALLOW_AUTO,
+        reason=(
+            f"write tool {tool_name}: path inside WORKSPACE_ROOT; "
+            "trusted auto-run (HITL_TRUST_WORKSPACE_WRITES)"
+            + (f" (path={path})" if path else "")
+        ),
+        risk="write",
+    )
+
+
 def classify_tool_call(
     tool_name: str,
     args: Mapping[str, Any] | None = None,
     *,
     hitl_enabled: bool = True,
+    hitl_trust_workspace_writes: bool = True,
+    workspace_root: Path | None = None,
     schema: Mapping[str, Any] | str | None = None,
 ) -> HitlVerdict:
     """
@@ -363,14 +418,16 @@ def classify_tool_call(
 
     参数：
         tool_name: 模型要调用的工具名（如 ``write_file``）
-        args: 工具参数字典（shell 需要读 ``command``；写文件 S1 只需名字）
+        args: 工具参数字典（shell 需要读 ``command``；写文件看 ``path``）
         hitl_enabled: 总开关；False 时全部视为 ``allow_auto``（方便单测/回滚）
+        hitl_trust_workspace_writes: True 时工作根内写盘免批；出逃仍 need_approve
+        workspace_root: 可选，单测注入工作根；默认走配置解析
         schema: 可选工具说明书（MCP schema / 描述），供动态分级（HITL-DYN D1）
 
     返回：
         HitlVerdict（decision + reason + risk）
 
-    副作用：无（纯函数）。真正的 interrupt / 写盘在闸门层。
+    副作用：无（判定本身不写盘）。真正的 interrupt / 写盘在闸门层。
     """
     name = (tool_name or "").strip()
     args = args or {}
@@ -398,14 +455,13 @@ def classify_tool_call(
             risk="none",
         )
 
-    # --- 写文件：一律要批 ---
+    # --- 写文件：工作根信任免批，否则（含出逃）要批 ---
     if name in _WRITE_TOOLS:
-        path = str(args.get("path") or "")
-        return HitlVerdict(
-            decision=HitlDecision.NEED_APPROVE,
-            reason=f"write tool {name} requires approval"
-            + (f" (path={path})" if path else ""),
-            risk="write",
+        return _classify_write_tool(
+            name,
+            str(args.get("path") or ""),
+            trust_workspace_writes=hitl_trust_workspace_writes,
+            workspace_root=workspace_root,
         )
 
     # --- shell：先黑名单，再默认要批 ---

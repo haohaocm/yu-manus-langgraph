@@ -10,6 +10,7 @@
 | [MEM-LAYERS-三类记忆.md](MEM-LAYERS-三类记忆.md) | 短期 / 会话 / 运行日志：契约 + 管理类 API（F0） |
 | [CRED-SCORE-本仓库落地.md](CRED-SCORE-本仓库落地.md) | 证据可信度：打谁/时机/与 HITL·VERIFY·surface 边界（C0） |
 | [ERR-1-工具失败回喂.md](ERR-1-工具失败回喂.md) | 工具契约失败结构化回喂（≠ VERIFY / 瞬时重试） |
+| [工具路径感知并行.md](工具路径感知并行.md) | 工具批调度三层：提示 / 路径切批 / per-path 锁 |
 | [reason节点执行流程.md](reason节点执行流程.md) | reason 流程图 + next_prompt 拼块说明 |
 | [CRED-SCORE-学习提纲.md](CRED-SCORE-学习提纲.md) | LEARN-CRED 口述与过关摘要 |
 | [验证环-本仓库落地.md](验证环-本仓库落地.md) | 业务合格 vs 工具成功 |

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from app.tools.path_lock import locked_read
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
 
 # 防止一次列出/读入/命中过多撑爆上下文
@@ -30,28 +31,31 @@ def list_dir_entries(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if not target.exists():
-        return f"error: path does not exist: {path}"
-    if not target.is_dir():
-        return f"error: not a directory: {path}"
+    with locked_read([target]):
+        if not target.exists():
+            return f"error: path does not exist: {path}"
+        if not target.is_dir():
+            return f"error: not a directory: {path}"
 
-    items: list[str] = []
-    try:
-        children = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-    except OSError as exc:
-        return f"error: cannot list {path}: {exc}"
+        items: list[str] = []
+        try:
+            children = sorted(
+                target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
+            )
+        except OSError as exc:
+            return f"error: cannot list {path}: {exc}"
 
-    for child in children:
-        if len(items) >= max_entries:
-            items.append(f"... truncated, max_entries={max_entries}")
-            break
-        kind = "dir" if child.is_dir() else "file"
-        items.append(f"{kind}\t{child.name}")
+        for child in children:
+            if len(items) >= max_entries:
+                items.append(f"... truncated, max_entries={max_entries}")
+                break
+            kind = "dir" if child.is_dir() else "file"
+            items.append(f"{kind}\t{child.name}")
 
-    if not items:
-        return f"(empty directory) {path}"
-    header = f"listing path={path} count={min(len(children), max_entries)}"
-    return header + "\n" + "\n".join(items)
+        if not items:
+            return f"(empty directory) {path}"
+        header = f"listing path={path} count={min(len(children), max_entries)}"
+        return header + "\n" + "\n".join(items)
 
 
 def read_file_text(
@@ -73,40 +77,41 @@ def read_file_text(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if not target.exists():
-        return f"error: path does not exist: {path}"
-    if not target.is_file():
-        return f"error: not a file: {path}"
+    with locked_read([target]):
+        if not target.exists():
+            return f"error: path does not exist: {path}"
+        if not target.is_file():
+            return f"error: not a file: {path}"
 
-    if offset < 1:
-        return "error: offset must be >= 1"
-    if limit < 1:
-        return "error: limit must be >= 1"
+        if offset < 1:
+            return "error: offset must be >= 1"
+        if limit < 1:
+            return "error: limit must be >= 1"
 
-    try:
-        # 粗略拒绝明显二进制
-        raw = target.read_bytes()
-    except OSError as exc:
-        return f"error: cannot read {path}: {exc}"
+        try:
+            # 粗略拒绝明显二进制
+            raw = target.read_bytes()
+        except OSError as exc:
+            return f"error: cannot read {path}: {exc}"
 
-    if b"\x00" in raw[:8000]:
-        return f"error: refuses binary file: {path}"
+        if b"\x00" in raw[:8000]:
+            return f"error: refuses binary file: {path}"
 
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = raw.decode("utf-8", errors="replace")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
 
-    lines = text.splitlines()
-    start = offset - 1
-    chunk = lines[start : start + limit]
-    body = "\n".join(chunk)
-    if len(body) > max_chars:
-        body = body[:max_chars] + f"\n... truncated, max_chars={max_chars}"
+        lines = text.splitlines()
+        start = offset - 1
+        chunk = lines[start : start + limit]
+        body = "\n".join(chunk)
+        if len(body) > max_chars:
+            body = body[:max_chars] + f"\n... truncated, max_chars={max_chars}"
 
-    end_line = start + len(chunk)
-    meta = f"file={path} lines={offset}-{end_line} of {len(lines)}"
-    return meta + "\n" + body
+        end_line = start + len(chunk)
+        meta = f"file={path} lines={offset}-{end_line} of {len(lines)}"
+        return meta + "\n" + body
 
 
 def grep_text(
@@ -136,66 +141,69 @@ def grep_text(
     except PathSandboxError as exc:
         return f"error: {exc}"
 
-    if not target.exists():
-        return f"error: path does not exist: {path}"
+    with locked_read([target]):
+        if not target.exists():
+            return f"error: path does not exist: {path}"
 
-    base = (root if root is not None else get_workspace_root()).resolve()
-    files: list[Path] = []
-    if target.is_file():
-        files = [target]
-    elif target.is_dir():
-        try:
-            for child in target.rglob(glob or "*"):
-                if not child.is_file():
-                    continue
-                if any(part in _SKIP_DIR_NAMES for part in child.parts):
-                    continue
-                try:
-                    child.resolve().relative_to(base)
-                except ValueError:
-                    continue
-                files.append(child)
-        except OSError as exc:
-            return f"error: cannot walk {path}: {exc}"
-    else:
-        return f"error: not a file or directory: {path}"
+        base = (root if root is not None else get_workspace_root()).resolve()
+        files: list[Path] = []
+        if target.is_file():
+            files = [target]
+        elif target.is_dir():
+            try:
+                for child in target.rglob(glob or "*"):
+                    if not child.is_file():
+                        continue
+                    if any(part in _SKIP_DIR_NAMES for part in child.parts):
+                        continue
+                    try:
+                        child.resolve().relative_to(base)
+                    except ValueError:
+                        continue
+                    files.append(child)
+            except OSError as exc:
+                return f"error: cannot walk {path}: {exc}"
+        else:
+            return f"error: not a file or directory: {path}"
 
-    hits: list[str] = []
-    truncated = False
-    for fp in sorted(files):
-        try:
-            raw = fp.read_bytes()
-        except OSError:
-            continue
-        if b"\x00" in raw[:8000]:
-            continue
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            text = raw.decode("utf-8", errors="replace")
+        hits: list[str] = []
+        truncated = False
+        for fp in sorted(files):
+            try:
+                raw = fp.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw[:8000]:
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = raw.decode("utf-8", errors="replace")
 
-        try:
-            rel = fp.resolve().relative_to(base).as_posix()
-        except ValueError:
-            rel = fp.name
+            try:
+                rel = fp.resolve().relative_to(base).as_posix()
+            except ValueError:
+                rel = fp.name
 
-        for i, line in enumerate(text.splitlines(), start=1):
-            if rx.search(line):
-                hits.append(f"{rel}:{i}:{line}")
-                if len(hits) >= max_matches:
-                    truncated = True
-                    break
+            for i, line in enumerate(text.splitlines(), start=1):
+                if rx.search(line):
+                    hits.append(f"{rel}:{i}:{line}")
+                    if len(hits) >= max_matches:
+                        truncated = True
+                        break
+            if truncated:
+                break
+
+        if not hits:
+            return (
+                f"no matches for pattern={pattern!r} under path={path} glob={glob!r}"
+            )
+
+        header = f"matches={len(hits)} pattern={pattern!r} path={path} glob={glob!r}"
+        body = "\n".join(hits)
         if truncated:
-            break
-
-    if not hits:
-        return f"no matches for pattern={pattern!r} under path={path} glob={glob!r}"
-
-    header = f"matches={len(hits)} pattern={pattern!r} path={path} glob={glob!r}"
-    body = "\n".join(hits)
-    if truncated:
-        body += f"\n... truncated, max_matches={max_matches}"
-    return header + "\n" + body
+            body += f"\n... truncated, max_matches={max_matches}"
+        return header + "\n" + body
 
 
 @tool

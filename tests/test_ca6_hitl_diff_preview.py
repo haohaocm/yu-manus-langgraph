@@ -17,6 +17,8 @@ def test_unified_diff_shows_minus_plus():
 def test_write_file_new_preview(tmp_path: Path, monkeypatch):
     """新建文件：提案含 preview，且尚未落盘。"""
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    # 关信任以便仍走 need_approve，专门测提案形态
+    monkeypatch.setenv("HITL_TRUST_WORKSPACE_WRITES", "false")
     get_settings.cache_clear()
     prop = build_hitl_proposal(
         "write_file",
@@ -34,6 +36,7 @@ def test_write_file_new_preview(tmp_path: Path, monkeypatch):
 def test_str_replace_diff_then_apply(tmp_path: Path, monkeypatch):
     """已有文件：先出 diff，批准后再写。"""
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("HITL_TRUST_WORKSPACE_WRITES", "false")
     get_settings.cache_clear()
     target = tmp_path / "note.txt"
     target.write_text("alpha\nbeta\n", encoding="utf-8")

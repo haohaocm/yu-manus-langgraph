@@ -82,8 +82,12 @@ def test_unknown_dynamic_readonly_name_allow():
     assert v.decision == HitlDecision.ALLOW_AUTO
 
 
-def test_static_write_unchanged():
-    """静态写工具行为不变。"""
-    v = classify_tool_call("write_file", {"path": "a.txt", "content": "h"})
+def test_static_write_needs_approve_when_trust_off():
+    """关闭工作根写信任时，静态写工具仍要批。"""
+    v = classify_tool_call(
+        "write_file",
+        {"path": "a.txt", "content": "h"},
+        hitl_trust_workspace_writes=False,
+    )
     assert v.decision == HitlDecision.NEED_APPROVE
     assert v.risk == "write"

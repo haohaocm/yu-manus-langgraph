@@ -10,12 +10,20 @@ def test_readonly_allow_auto():
         assert v.decision == HitlDecision.ALLOW_AUTO, name
 
 
-def test_write_tools_need_approve():
-    """写文件类一律需要人工批准。"""
-    v1 = classify_tool_call("write_file", {"path": "outputs/a.txt", "content": "hi"})
+def test_write_tools_need_approve_when_trust_off():
+    """关闭工作根写信任时，写文件仍需要人工批准。"""
+    v1 = classify_tool_call(
+        "write_file",
+        {"path": "outputs/a.txt", "content": "hi"},
+        hitl_trust_workspace_writes=False,
+    )
     assert v1.decision == HitlDecision.NEED_APPROVE
     assert v1.risk == "write"
-    v2 = classify_tool_call("str_replace", {"path": "x.py", "old": "a", "new": "b"})
+    v2 = classify_tool_call(
+        "str_replace",
+        {"path": "x.py", "old": "a", "new": "b"},
+        hitl_trust_workspace_writes=False,
+    )
     assert v2.decision == HitlDecision.NEED_APPROVE
 
 

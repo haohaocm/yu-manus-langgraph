@@ -1,9 +1,10 @@
-"""IDX-WS S4 / CE-6：semantic_search 工具——hybrid 检索入口，供 Agent 调用。
+"""IDX-WS / IDX-INC：semantic_search 工具——hybrid 检索入口，供 Agent 调用。
 
 说明（学习用）：
 - 工具入参是「自然语言 query」，不是「文件夹路径」。
 - 索引范围由配置决定：WORKSPACE_ROOT + SEARCH_MODE（workspace|corpus）。
-- 平时查内存/已建索引；只有 rebuild=true 才重新扫描并向量化。
+- ``SEARCH_INCREMENTAL=true`` 时：写工具打脏标，本入口懒刷新脏 path；
+  仅当需要全仓重扫时才 ``rebuild=true``。
 """
 
 from __future__ import annotations
@@ -11,8 +12,14 @@ from __future__ import annotations
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
-from app.search.embed import get_embedder
+from app.search.embed import Embedder, get_embedder
 from app.search.hybrid import HybridIndex, build_hybrid_index, search_hybrid
+from app.search.incremental import (
+    mark_dirty,
+    peek_dirty,
+    refresh_hybrid_for_paths,
+    take_dirty,
+)
 from app.search.scope import normalize_search_mode
 
 # 进程内懒缓存：避免每轮工具调用都重切块 / 重 embed
@@ -50,15 +57,40 @@ def get_or_build_hybrid_index(
     *,
     settings: Settings | None = None,
     rebuild: bool = False,
+    embedder: Embedder | None = None,
 ) -> HybridIndex:
-    """懒建 hybrid 索引；``rebuild=True`` 强制按当前配置重扫并重建。"""
+    """
+    懒建 hybrid 索引。
+
+    - ``rebuild=True`` 或缓存未命中：全量建索引，并清空脏集。
+    - 缓存命中且 ``SEARCH_INCREMENTAL``：若有脏 path，则 ``refresh_hybrid_for_paths``。
+    """
     global _cached, _cached_key
     s = settings or get_settings()
     key = _cache_key(s)
+    emb = embedder or get_embedder(s)
+
     if rebuild or _cached is None or _cached_key != key:
-        emb = get_embedder(s)
         _cached = build_hybrid_index(settings=s, embedder=emb)
         _cached_key = key
+        take_dirty()  # 全量重建后脏标无意义
+        return _cached
+
+    if bool(getattr(s, "search_incremental", True)) and peek_dirty():
+        dirty = take_dirty()
+        try:
+            _cached = refresh_hybrid_for_paths(
+                _cached,
+                dirty,
+                settings=s,
+                embedder=emb,
+            )
+        except Exception:
+            # 增量失败：脏标加回并降级全量重建
+            mark_dirty(dirty)
+            _cached = build_hybrid_index(settings=s, embedder=emb)
+            _cached_key = key
+            take_dirty()
     return _cached
 
 
@@ -68,6 +100,7 @@ def semantic_search_text(
     *,
     rebuild: bool = False,
     settings: Settings | None = None,
+    embedder: Embedder | None = None,
 ) -> str:
     """对当前配置的索引范围做 hybrid 检索，返回可读文本（score / path / 摘录）。
 
@@ -82,8 +115,10 @@ def semantic_search_text(
 
     mode = normalize_search_mode(s)
     try:
-        index = get_or_build_hybrid_index(settings=s, rebuild=rebuild)
-        emb = get_embedder(s)
+        emb = embedder or get_embedder(s)
+        index = get_or_build_hybrid_index(
+            settings=s, rebuild=rebuild, embedder=emb
+        )
         hits = search_hybrid(
             index,
             q,
@@ -98,7 +133,8 @@ def semantic_search_text(
         return (
             f"semantic_search hits=0 query={q!r} mode={mode}\n"
             "no hits\n"
-            "hint: try different keywords or rebuild=true"
+            "hint: try different keywords; if edits bypassed write tools, "
+            "use rebuild=true"
         )
 
     lines = [
@@ -127,7 +163,8 @@ def semantic_search(query: str, top_k: int = 5, rebuild: bool = False) -> str:
     - corpus: only SEARCH_CORPUS_DIR (legacy CE-6 demo)
 
     Use for meaning / topical questions. For exact symbols prefer grep.
-    After hits, use read_file on the path. Set rebuild=true only when source files
-    changed and the in-memory index may be stale.
+    After hits, use read_file on the path. With SEARCH_INCREMENTAL (default),
+    writes via write_file/str_replace auto-refresh dirty paths on next search;
+    set rebuild=true only for full rescan (e.g. files changed outside those tools).
     """
     return semantic_search_text(query, top_k=top_k, rebuild=rebuild)

@@ -47,6 +47,8 @@ from app.tools.explore_tools import (
 from app.evaluation import update_plan_after_tools_with_eval, verify_task
 from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.hitl.reject_recovery import apply_hitl_reject_recovery
+from app.tools.path_sandbox import get_workspace_root
+from app.tools.tool_batch_scheduler import invoke_tool_node_path_aware
 from app.prompts import (
     NEXT_STEP_PROMPT,
     PLAN_PROMPT,
@@ -278,6 +280,7 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
     工厂：生成 tools 节点。
 
     内部用 LangGraph 预置 ToolNode 执行 tool_calls；
+    若 ``TOOL_BATCH_PATH_AWARE`` 开启，则先按路径冲突切批：批间顺序、批内仍可并行。
     仅当执行到 terminate 时写入 completed/abandoned（随后 summarize）。
     普通工具失败不在此结束。
     本轮工具结束后：在节点内做业务评价（验证环）；通过才推进，失败累加重试。
@@ -285,12 +288,25 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
     """
     base = ToolNode(tools)
 
-    def tools_node(state: dict) -> dict:
-        result = base.invoke(state)
+    def tools_node(state: dict, config: Optional[RunnableConfig] = None) -> dict:
+        settings = get_settings()
+        if bool(getattr(settings, "tool_batch_path_aware", True)):
+            result = invoke_tool_node_path_aware(
+                base,
+                state,
+                root=get_workspace_root(settings),
+                config=config,
+            )
+        else:
+            result = base.invoke(state, config) if config is not None else base.invoke(state)
+        batch_sizes = result.pop("_tool_batch_sizes", None)
         messages = result.get("messages") or []
         logs: list[str] = list(state.get("step_logs") or [])
         step = int(state.get("step", 0))
-        settings = get_settings()
+        if batch_sizes:
+            logs.append(
+                f"step{step} : tool_batches={len(batch_sizes)} sizes={batch_sizes}"
+            )
 
         # 收集本轮 ToolMessage；瞬时失败可在本节点内重跑（V6b）
         tool_msgs: list[ToolMessage] = [

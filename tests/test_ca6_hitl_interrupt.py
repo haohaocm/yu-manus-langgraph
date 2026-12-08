@@ -17,6 +17,8 @@ def _enable_hitl(monkeypatch, tmp_path: Path):
     """打开 HITL + checkpoint，工作区落 tmp。"""
     db = tmp_path / "hitl.sqlite"
     monkeypatch.setenv("HITL_ENABLED", "true")
+    # 本文件测 interrupt：关闭根内写信任，否则 write 会 allow_auto 不挂起
+    monkeypatch.setenv("HITL_TRUST_WORKSPACE_WRITES", "false")
     monkeypatch.setenv("CHECKPOINT_ENABLED", "true")
     monkeypatch.setenv("CHECKPOINT_SQLITE_PATH", str(db))
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))

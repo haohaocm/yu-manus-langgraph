@@ -263,8 +263,14 @@ def build_hitl_proposal(
     enabled = s.hitl_enabled if hitl_enabled is None else hitl_enabled
     name = (tool_name or "").strip()
     raw_args = dict(args or {})
+    # 将 Settings 中的工作根信任开关与可选 root 传入策略（出逃→要批，根内→可免批）
     verdict = classify_tool_call(
-        name, raw_args, hitl_enabled=enabled, schema=schema
+        name,
+        raw_args,
+        hitl_enabled=enabled,
+        hitl_trust_workspace_writes=bool(s.hitl_trust_workspace_writes),
+        workspace_root=root,
+        schema=schema,
     )
 
     proposal = HitlProposal(tool=name, args=raw_args, verdict=verdict)
