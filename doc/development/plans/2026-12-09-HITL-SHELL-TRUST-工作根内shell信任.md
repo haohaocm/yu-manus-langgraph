@@ -119,7 +119,6 @@
 
 ---
 
-## 8. 等待确认
+## 8. 状态
 
-**请确认后我再开始编码。**  
-确认时请拍板：默认 **`HITL_TRUST_WORKSPACE_SHELL=true`** 是否同意。
+**已确认并落地（2026-12-09）**：默认 **`HITL_TRUST_WORKSPACE_SHELL=true`**；S0–S3 收口。

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>YuManus LangGraph</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    textarea { width: 100%; min-height: 100px; }
+    button { margin-top: 0.75rem; padding: 0.5rem 1rem; }
+    pre { background: #f4f4f4; padding: 1rem; overflow: auto; white-space: pre-wrap; }
+    .hint { color: #555; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>YuManus LangGraph</h1>
+  <p class="hint">浏览器地址栏是 GET；业务接口是 POST <code>/agent/run</code>。请优先看 <code>answer</code>（最终答复）；<code>status</code>/<code>end_reason</code> 为结束语义；<code>step_logs</code> 为内部步骤。打开 <a href="/docs">/docs</a>。bge：<a href="/embed-compare">/embed-compare</a>。流式：<a href="/stream"><strong>/stream</strong></a>。</p>
+  <form id="f">
+    <label>message<br/><textarea name="message" required>请调用 add 计算 2+3，然后 terminate，outcome=success，reason=done。</textarea></label>
+    <br/>
+    <label>max_steps <input name="max_steps" type="number" value="8" min="1" max="50" /></label>
+    <br/>
+    <button type="submit">运行 Agent</button>
+  </form>
+  <h2>结果</h2>
+  <pre id="out">等待提交…</pre>
+  <script>
+    const f = document.getElementById('f');
+    const out = document.getElementById('out');
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      out.textContent = '运行中…';
+      const fd = new FormData(f);
+      const body = {
+        message: fd.get('message'),
+        max_steps: Number(fd.get('max_steps') || 8)
+      };
+      try {
+        const r = await fetch('/agent/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const text = await r.text();
+        out.textContent = text;
+      } catch (err) {
+        out.textContent = String(err);
+      }
+    });
+  </script>
+</body>
+</html>

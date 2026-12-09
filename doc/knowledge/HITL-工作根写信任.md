@@ -12,7 +12,8 @@
 | 信任关 | 一律 `need_approve` |
 | `HITL_ENABLED=false` | 全部旁路 `allow_auto` |
 
-`run_shell` / MCP：本能力**不**改为免批（普通 shell 仍要批；黑名单仍 hard_deny）。
+`run_shell`：见并列开关 [HITL-工作根shell信任](HITL-工作根shell信任.md)（`HITL_TRUST_WORKSPACE_SHELL`）。  
+MCP：本能力**不**改为免批。
 
 ## 两层不要混
 

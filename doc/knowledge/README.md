@@ -4,6 +4,10 @@
 
 | 文档 | 说明 |
 |------|------|
+| [对话壳前端使用与启动.md](对话壳前端使用与启动.md) | **主入口 `/` 对话壳**：启动、用法、HITL/Stop、静态目录 |
+| [FE-CHAT-A-对话壳.md](FE-CHAT-A-对话壳.md) | 对话壳能力与 DSH 布局 |
+| [HITL-工作根shell信任.md](HITL-工作根shell信任.md) | 工作根内 shell 免批策略 |
+| [用本Agent开发真实项目.md](用本Agent开发真实项目.md) | 指 WORKSPACE_ROOT 写真工程 |
 | [项目组成与LangGraph实现.md](项目组成与LangGraph实现.md) | 本仓库边界、目录、运行时拓扑（Qwen + **bge**）、LangGraph 对应 Java |
 | [Cursor与DeepSeek-Harness上下文工程.md](Cursor与DeepSeek-Harness上下文工程.md) | Cursor / DeepSeek Harness 上下文工程详解与对本项目的启示 |
 | [完备投影-本仓库落地.md](完备投影-本仓库落地.md) | 近窗+摘要+pointers 在本仓库的模块与配置 |

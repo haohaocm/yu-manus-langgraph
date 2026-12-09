@@ -269,6 +269,7 @@ def build_hitl_proposal(
         raw_args,
         hitl_enabled=enabled,
         hitl_trust_workspace_writes=bool(s.hitl_trust_workspace_writes),
+        hitl_trust_workspace_shell=bool(s.hitl_trust_workspace_shell),
         workspace_root=root,
         schema=schema,
     )

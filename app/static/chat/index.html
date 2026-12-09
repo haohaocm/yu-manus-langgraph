@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>YuManus</title>
+  <link rel="stylesheet" href="/static/chat/chat.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar" aria-label="会话列表">
+      <div class="sidebar-brand">
+        <span class="brand-mark">YuManus</span>
+        <button type="button" id="btnNew" class="btn ghost" title="新建对话">+</button>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+      <div class="sidebar-foot">
+        <a href="/stream">旧试玩页</a>
+        <a href="/docs">API</a>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header id="topBar">
+        <div class="top-left">
+          <span id="runStatus" class="status-pill idle">空闲</span>
+          <code id="tidLabel" class="tid" title="thread_id">—</code>
+        </div>
+        <div class="top-right">
+          <label class="chk"><input type="checkbox" id="devToggle" /> 开发者事件</label>
+          <label class="steps-lab">步数
+            <input id="maxSteps" type="number" min="1" max="50" value="12" />
+          </label>
+        </div>
+      </header>
+
+      <div id="timeline" class="timeline" aria-live="polite">
+        <div id="emptyState" class="empty">
+          <h1>YuManus</h1>
+          <p>用自然语言让 Agent 读写工作区、跑测、调用 MCP。Enter 发送，Shift+Enter 换行。</p>
+          <div class="examples">
+            <button type="button" class="ex" data-msg="请用 list_dir 看工作区根目录，然后 terminate，outcome=success。">摸一下目录</button>
+            <button type="button" class="ex" data-msg="写 outputs/hello.txt 内容为 hello，然后 terminate 成功结束。">写个小文件</button>
+            <button type="button" class="ex" data-msg="请调用 MCP echo，arguments_json 为 {&quot;text&quot;:&quot;hi&quot;}，再 terminate。">试一下 MCP</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="devDrawer" class="dev-drawer" hidden>
+        <div class="dev-head">原始 SSE</div>
+        <pre id="devFeed"></pre>
+      </div>
+
+      <footer id="composer">
+        <div class="composer-card">
+          <textarea id="input" rows="3" placeholder="发消息或创建任务…"></textarea>
+          <div class="composer-actions">
+            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <button type="button" id="btnStop" class="btn danger" disabled>Stop</button>
+            <button type="button" id="btnSend" class="btn primary">发送</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <script src="/static/chat/chat.js"></script>
+</body>
+</html>

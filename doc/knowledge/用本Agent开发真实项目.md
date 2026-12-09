@@ -9,8 +9,8 @@
 
 1. 实验室 Qwen + bge 在跑 → 本机隧道 `18000` / `18001` → `ensure_env.ps1`  
 2. `.env` 里把 **`WORKSPACE_ROOT` 改成你的工程绝对路径**（或相对本仓根的路径）  
-3. 启动 `python -m app.main` → 用 `/` 或 `/docs` 开跑，**固定同一个 `thread_id` 续聊**  
-4. 根内写文件通常免 HITL；`run_shell` 仍可能要批 → 批完再继续  
+3. 启动 `python -m app.main` → 浏览器打开 **`/` 对话壳**（侧栏会话 / Composer / HITL 内联）；也可用 `/docs`  
+4. **固定同一个 thread** 续聊（对话壳侧栏会记住）；根内写文件与根内 `run_shell`（默认信任开）通常免 HITL；出逃 cwd / 黑名单仍会拦  
 
 ---
 
@@ -35,6 +35,7 @@ WORKSPACE_ROOT=D:/code/my-app
 SEARCH_MODE=workspace
 HITL_ENABLED=true
 HITL_TRUST_WORKSPACE_WRITES=true
+HITL_TRUST_WORKSPACE_SHELL=true
 SEARCH_INCREMENTAL=true
 ```
 
@@ -55,7 +56,7 @@ python -m app.main
 |------|------|
 | `http://127.0.0.1:18000/v1/models` | 200（对话） |
 | `http://127.0.0.1:18001/v1/models` | 200（bge） |
-| `http://127.0.0.1:8200/` | 试跑页 |
+| `http://127.0.0.1:8200/` | 对话壳（主入口；旧试玩见 `/stream`） |
 
 测后：`.\scripts\stop_env.ps1`（可选 `-AlsoApp`）。
 
@@ -69,7 +70,7 @@ python -m app.main
 | **查状态** | `GET /agent/threads/{thread_id}`；任务名片见 `GET /agent/tasks` |
 | **流式** | `/agent/stream`（SSE）；试跑页也可 |
 | **HITL 写盘** | 根内 `write_file` / `str_replace`：信任开则**免批** |
-| **HITL shell** | `run_shell` **仍要批**（默认）；在 stream / `GET /agent/hitl/resume` 处理 |
+| **HITL shell** | 根内 cwd 的 `run_shell`：`HITL_TRUST_WORKSPACE_SHELL=true`（默认）则**免批**；出逃/关信任仍要批；黑名单硬拒 |
 | **取消** | 按产品 Stop/取消约定清旗标后再开新跑（勿与 HITL resume 混用） |
 
 题面建议写清验收（例如「必须接 EventSource」「pytest 一条绿」），否则容易「写得出、不好用」。
@@ -84,7 +85,7 @@ python -m app.main
 | 小改 | `read_file` → `str_replace` | 优先局部替换 |
 | 新文件 / 大改 | `write_file` | 整文件覆盖 |
 | 写后检索 | 默认 **增量刷新**（IDX-INC） | 经写工具改的文件，下次搜一般已新；壳外改盘才需要 `rebuild=true` |
-| 跑测 | `run_shell`（如 `pytest`） | 看 `exit_code`；通常要 HITL 批准 |
+| 跑测 | `run_shell`（如 `pytest`） | 看 `exit_code`；根内 cwd 默认免批 |
 | 多工具同轮 | 路径感知切批 + 路径锁 | 写后立刻 list 同批一般安全 |
 
 增量索引说明：[IDX-INC-增量索引](IDX-INC-增量索引.md)。  
@@ -104,7 +105,7 @@ python -m app.search.reindex
 |------|------|
 | 改的是沙箱目录，不是你的前端/业务仓 | 改 `WORKSPACE_ROOT` 并重启应用 |
 | 首轮停在 `waiting_hitl` 且在写文件 | 确认 `HITL_TRUST_WORKSPACE_WRITES=true` 且路径在根内 |
-| shell / 测试命令一直等人 | 正常：去 HITL 批准或后续再做「根内 shell 信任」 |
+| shell / 测试命令一直等人 | 确认 `HITL_TRUST_WORKSPACE_SHELL=true` 且 cwd 在根内；否则去 HITL 批准 |
 | 检索仍旧 | 确认走了 `write_file`/`str_replace`；否则 `rebuild=true` / `reindex` |
 | embedding 报错 | 先开 `18001` 隧道；本仓无 stub 回退 |
 | UI 很简、没接 SSE | 题面写死验收；或单独做 FE-STATIC / 多轮 dogfood |
@@ -119,5 +120,6 @@ python -m app.search.reindex
 |------|------|
 | [项目启动清单](../development/项目启动清单.md) | Qwen/bge/隧道/ensure_env |
 | [HITL-工作根写信任](HITL-工作根写信任.md) | 根内写免批边界 |
+| [HITL-工作根shell信任](HITL-工作根shell信任.md) | 根内 run_shell 免批边界 |
 | [IDX-INC-增量索引](IDX-INC-增量索引.md) | 写后检索新鲜 |
 | [工具路径感知并行](工具路径感知并行.md) | 同轮多工具切批与锁 |

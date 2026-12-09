@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # 工作根内 write_file/str_replace 信任免批（true=默认信任 WORKSPACE_ROOT 内写入）
     # 路径出逃仍 need_approve；执行层沙箱仍可能拒绝根外写出
     hitl_trust_workspace_writes: bool = True
+    # 工作根内 run_shell 信任免批（cwd 经 resolve_safe；黑名单仍 hard_deny）
+    hitl_trust_workspace_shell: bool = True
     # HITL-DYN D4：同线程连续人拒达阈值 → 标 failed 走 replan；false 则只回喂 error
     hitl_reject_replan: bool = True
     # 连续拒绝次数阈值（默认 3）

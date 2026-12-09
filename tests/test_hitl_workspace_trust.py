@@ -67,12 +67,13 @@ def test_trust_off_inside_still_need_approve(tmp_path: Path):
     assert v.decision == HitlDecision.NEED_APPROVE
 
 
-def test_shell_still_need_approve_when_write_trusted(tmp_path: Path):
-    """写信任不影响 run_shell：普通命令仍要批。"""
+def test_shell_still_need_approve_when_write_trusted_shell_off(tmp_path: Path):
+    """写信任开、shell 信任关：普通命令仍要批（两开关独立）。"""
     v = classify_tool_call(
         "run_shell",
         {"command": "python -c \"print(1)\""},
         hitl_trust_workspace_writes=True,
+        hitl_trust_workspace_shell=False,
         workspace_root=tmp_path,
     )
     assert v.decision == HitlDecision.NEED_APPROVE

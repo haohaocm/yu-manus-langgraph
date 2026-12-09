@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>YuManus SSE 流式试玩</title>
+  <style>
+    :root { --bg: #0f1419; --panel: #1a2332; --text: #e7ecf3; --muted: #8b9bb4; --accent: #3d9cf0; --ok: #3dd68c; --warn: #f0c14d; --rewrite: #c4b5fd; --clf: #67e8f9; }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); max-width: 920px; margin: 0 auto; padding: 1.5rem; }
+    h1 { font-size: 1.4rem; margin: 0 0 0.5rem; }
+    .hint { color: var(--muted); font-size: 0.9rem; margin-bottom: 0.75rem; }
+    a { color: var(--accent); }
+    textarea, input { width: 100%; background: var(--panel); color: var(--text); border: 1px solid #2a3548; border-radius: 8px; padding: 0.6rem 0.75rem; }
+    textarea { min-height: 90px; }
+    button { margin-top: 0.75rem; margin-right: 0.5rem; padding: 0.55rem 1.1rem; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #2a3548; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #sessionBar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; padding: 0.65rem 0.85rem; margin: 0.75rem 0 1rem; border-radius: 10px; background: #152033; border: 1px solid #2a3548; font-size: 0.9rem; }
+    #sessionBar .mode { font-weight: 700; color: var(--warn); }
+    #sessionBar .mode.fresh { color: var(--ok); }
+    #feed { background: var(--panel); border-radius: 10px; padding: 0.75rem 1rem; min-height: 280px; max-height: 55vh; overflow: auto; font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; line-height: 1.45; }
+    .ev { margin: 0.45rem 0; padding: 0.45rem 0.6rem; border-left: 3px solid #3a4a63; }
+    .ev.start { border-color: var(--accent); }
+    .ev.node { border-color: #7aa2f7; }
+    .ev.card-rewrite { border-color: var(--rewrite); background: #1c1830; }
+    .ev.card-clf { border-color: var(--clf); background: #132428; }
+    .ev.done { border-color: var(--ok); }
+    .ev.error { border-color: #f07178; }
+    .tag { display: inline-block; font-size: 0.75rem; padding: 0.1rem 0.4rem; border-radius: 4px; background: #243044; margin-right: 0.4rem; color: var(--warn); }
+    .card-title { font-weight: 700; margin-bottom: 0.35rem; }
+    .kv { margin: 0.15rem 0; color: var(--text); }
+    .kv .k { color: var(--muted); margin-right: 0.35rem; }
+    .kv.alert .k, .kv.alert .v { color: var(--warn); font-weight: 600; }
+    .log-muted { color: var(--muted); font-size: 0.8rem; margin-top: 0.25rem; }
+    #hitlBox { display: none; margin-top: 1rem; padding: 0.9rem 1rem; border: 1px solid #f0c14d; border-radius: 10px; background: #2a2416; }
+    #hitlBox h2 { margin: 0 0 0.65rem; font-size: 1.05rem; }
+    .hitl-sec { margin: 0.45rem 0; }
+    .hitl-sec .lab { color: var(--muted); font-size: 0.8rem; margin-bottom: 0.2rem; }
+    #hitlDiff { white-space: pre-wrap; max-height: 320px; overflow: auto; background: #1a1510; padding: 0.65rem; border-radius: 8px; border: 1px solid #3d3420; font-size: 0.85rem; }
+    #answer { margin-top: 1rem; white-space: pre-wrap; background: #132018; border: 1px solid #1e3d2f; border-radius: 10px; padding: 0.9rem 1rem; min-height: 3rem; }
+  </style>
+</head>
+<body>
+  <h1>SSE 流式试玩（可观测 + HITL）</h1>
+  <p class="hint">上方状态条区分<strong>续聊 / 新对话</strong>。事件流会单独展示「提问整理」「是否规划」。写文件 / shell / MCP 会弹出人工确认。返回 <a href="/">首页</a></p>
+  <div id="sessionBar">
+    <span>会话模式：<span id="sessionMode" class="mode fresh">新对话</span></span>
+    <span>thread：<code id="tidShow">（尚未开始）</code></span>
+    <span class="hint" style="margin:0">点「开始」会带上当前 thread；点「新对话」会清空 thread 再开跑。</span>
+  </div>
+  <label>消息<br/><textarea id="msg">请用 write_file 把内容 hello-hitl 写到 outputs/hitl_demo.txt，然后 terminate 成功结束。</textarea></label>
+  <p class="hint" style="margin:0.35rem 0 0">Enter /「开始」= 提交一段（500ms 内可继续补充并合并）；Shift+Enter = 换行。</p>
+  <br/>
+  <label>最大步数 <input id="steps" type="number" value="8" min="1" max="50" style="width:6rem"/></label>
+  <br/>
+  <button id="go" type="button">开始流式运行</button>
+  <button id="stop" class="secondary" type="button" disabled>停止</button>
+  <button id="newChat" class="secondary" type="button" title="清除 thread，下一次为新会话">新对话</button>
+  <div id="hitlBox">
+    <h2>待人工确认（HITL）</h2>
+    <div class="hitl-sec"><div class="lab">工具</div><div id="hitlTool">—</div></div>
+    <div class="hitl-sec"><div class="lab">路径 / 命令</div><div id="hitlPathCmd">—</div></div>
+    <div class="hitl-sec"><div class="lab">MCP 目标（mcp_target）</div><div id="hitlMcp">—</div></div>
+    <div class="hitl-sec"><div class="lab">风险等级</div><div id="hitlRisk">—</div></div>
+    <div class="hitl-sec"><div class="lab">预览（可滚动）</div><pre id="hitlDiff"></pre></div>
+    <label>备注（可选）<input id="hitlNote" style="width:100%;margin-top:0.35rem"/></label>
+    <br/>
+    <button id="hitlApprove" type="button">批准</button>
+    <button id="hitlReject" class="secondary" type="button">拒绝</button>
+  </div>
+  <h2>事件流</h2>
+  <div id="feed"></div>
+  <h2>最终回答</h2>
+  <div id="answer">（尚未完成）</div>
+  <script>
+    let es = null;
+    const THREAD_KEY = 'yu_manus_stream_thread_id';
+    const STITCH_MS = 500;
+    let pendingParts = [];
+    let stitchTimer = null;
+    let currentRunId = '';
+    const feed = document.getElementById('feed');
+    const answer = document.getElementById('answer');
+    const go = document.getElementById('go');
+    const stop = document.getElementById('stop');
+    const msgBox = document.getElementById('msg');
+    const tidShow = document.getElementById('tidShow');
+    const sessionMode = document.getElementById('sessionMode');
+    const hitlBox = document.getElementById('hitlBox');
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function currentThread() {
+      return localStorage.getItem(THREAD_KEY) || '';
+    }
+    function refreshSessionBar(id) {
+      const tid = id || '';
+      tidShow.textContent = tid || '（尚未开始 / 已新对话）';
+      if (tid) {
+        sessionMode.textContent = '续聊中';
+        sessionMode.className = 'mode';
+      } else {
+        sessionMode.textContent = '新对话';
+        sessionMode.className = 'mode fresh';
+      }
+    }
+    function setThread(id) {
+      if (id) localStorage.setItem(THREAD_KEY, id);
+      else localStorage.removeItem(THREAD_KEY);
+      refreshSessionBar(id || '');
+    }
+    refreshSessionBar(currentThread());
+
+    function addEv(cls, html) {
+      const d = document.createElement('div');
+      d.className = 'ev ' + cls;
+      d.innerHTML = html;
+      feed.appendChild(d);
+      feed.scrollTop = feed.scrollHeight;
+    }
+    function kv(k, v, alert) {
+      if (v == null || v === '') return '';
+      return '<div class="kv' + (alert ? ' alert' : '') + '"><span class="k">' + esc(k) + '</span><span class="v">' + esc(v) + '</span></div>';
+    }
+    function renderRewriteCard(data) {
+      let h = '<div class="card-title"><span class="tag">提问整理</span>query_rewrite</div>';
+      h += kv('来源', data.query_rewrite_source);
+      h += kv('置信度', data.query_rewrite_confidence);
+      h += kv('说明', data.query_rewrite_reason);
+      h += kv('整理后文本', data.query_rewrite_text);
+      if (data.query_rewrite_need_clarify) {
+        h += kv('需要澄清', '是', true);
+        h += kv('澄清问句', data.query_rewrite_clarify_question, true);
+      }
+      if (data.log_tail) h += '<div class="log-muted">日志：' + esc(data.log_tail) + '</div>';
+      addEv('card-rewrite', h);
+    }
+    function renderClfCard(data) {
+      const need = data.plan_clf_need;
+      const needZh = need === true ? '需要显式规划' : (need === false ? '跳过规划，直接推理' : String(need || ''));
+      let h = '<div class="card-title"><span class="tag">是否规划</span>plan_clf</div>';
+      h += kv('结论', needZh);
+      h += kv('来源', data.plan_clf_source);
+      h += kv('置信度', data.plan_clf_confidence);
+      h += kv('理由', data.plan_clf_reason);
+      if (data.log_tail) h += '<div class="log-muted">日志：' + esc(data.log_tail) + '</div>';
+      addEv('card-clf', h);
+    }
+    function renderGenericNode(data) {
+      let body = '<span class="tag">' + esc(data.node || '节点') + '</span>';
+      if (data.think_preview) body += ' 思考：' + esc(data.think_preview);
+      if (data.tool_calls) body += ' 调用=' + esc(JSON.stringify(data.tool_calls));
+      if (data.tool) body += ' 工具=' + esc(data.tool) + ' → ' + esc(data.tool_preview || '');
+      if (data.log_tail) body += '<div class="log-muted">' + esc(data.log_tail) + '</div>';
+      if (data.final_answer) body += ' · 回答预览 ' + esc(data.final_answer);
+      if (data.plan && data.plan.length) body += ' · 计划=' + esc(JSON.stringify(data.plan));
+      addEv('node', body);
+    }
+    function hideHitl() { hitlBox.style.display = 'none'; }
+    function showHitl(data) {
+      hitlBox.style.display = 'block';
+      document.getElementById('hitlTool').textContent = data.tool || '—';
+      const pathCmd = [data.path, data.command].filter(Boolean).join(' | ');
+      document.getElementById('hitlPathCmd').textContent = pathCmd || '—';
+      document.getElementById('hitlMcp').textContent = data.mcp_target || '（无 / 非 MCP）';
+      document.getElementById('hitlRisk').textContent = data.risk || '—';
+      document.getElementById('hitlDiff').textContent =
+        data.diff_text || data.preview_text || data.mcp_args_preview ||
+        JSON.stringify(data.proposal || data, null, 2);
+      document.getElementById('hitlNote').value = '';
+      hitlBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    function closeEs() {
+      if (es) { es.close(); es = null; }
+      currentRunId = '';
+      go.disabled = false;
+      stop.disabled = true;
+    }
+    function clearStitchBuffer(reason) {
+      // FE-STITCH：清掉未发出的组句，避免停止/新对话后仍自动开跑
+      if (stitchTimer) {
+        clearTimeout(stitchTimer);
+        stitchTimer = null;
+      }
+      const n = pendingParts.length;
+      pendingParts = [];
+      if (reason && n) {
+        addEv('start', '<span class="tag">组句</span>已丢弃缓冲 ' + n + ' 段（' + esc(reason) + '）');
+      }
+    }
+    function startStream(message, stitchNote) {
+      // 真正打开本轮 SSE（合并后的单条 message）
+      if (es) {
+        addEv('error', '<span class="tag">组句</span>仍有进行中的运行，已取消本次自动发送');
+        return;
+      }
+      hideHitl();
+      feed.innerHTML = '';
+      if (stitchNote) addEv('start', stitchNote);
+      answer.textContent = '运行中…';
+      go.disabled = true;
+      stop.disabled = false;
+      const q = new URLSearchParams({
+        message: message,
+        max_steps: String(document.getElementById('steps').value || 8)
+      });
+      const tid = currentThread();
+      if (tid) {
+        q.set('thread_id', tid);
+        addEv('start', '<span class="tag">提示</span>将以<strong>续聊</strong>方式带上 thread。');
+      } else {
+        addEv('start', '<span class="tag">提示</span>无 thread，本次为<strong>新会话</strong>。');
+      }
+      es = new EventSource('/agent/stream?' + q.toString());
+      bindEsHandlers();
+    }
+    function flushStitchSend() {
+      stitchTimer = null;
+      const parts = pendingParts.slice();
+      pendingParts = [];
+      if (!parts.length) return;
+      const merged = parts.join('\\n');
+      const note = '<span class="tag">组句</span>已合并 ' + parts.length +
+        ' 段发送（防抖 ' + STITCH_MS + 'ms）';
+      startStream(merged, note);
+    }
+    function commitStitchIntent() {
+      // Enter /「开始」：入缓冲并重置 500ms；满窗无新段再真正发送
+      if (es) {
+        addEv('error', '<span class="tag">组句</span>当前任务仍在运行，请先停止或等待结束');
+        return;
+      }
+      const text = (msgBox.value || '').trim();
+      if (!text && !pendingParts.length) {
+        addEv('error', '<span class="tag">组句</span>请输入内容');
+        return;
+      }
+      if (text) {
+        pendingParts.push(text);
+        msgBox.value = '';
+      }
+      if (!pendingParts.length) return;
+      if (stitchTimer) clearTimeout(stitchTimer);
+      addEv('start',
+        '<span class="tag">组句中</span>已缓冲 ' + pendingParts.length +
+        ' 段；' + STITCH_MS + 'ms 内可继续补充…');
+      answer.textContent = '组句中（' + STITCH_MS + 'ms 防抖）…';
+      stop.disabled = false;
+      stitchTimer = setTimeout(flushStitchSend, STITCH_MS);
+    }
+    function bindEsHandlers() {
+      es.onmessage = (ev) => {
+        let data;
+        try { data = JSON.parse(ev.data); } catch (e) {
+          addEv('error', '<span class="tag">解析</span>' + esc(ev.data));
+          return;
+        }
+        const t = data.type || '?';
+        if (data.thread_id) setThread(data.thread_id);
+        if (data.run_id) currentRunId = data.run_id;
+        if (t === 'start' || t === 'hitl_resumed') {
+          const mode = data.resumed ? '续聊' : (t === 'hitl_resumed' ? 'HITL 恢复' : '新会话');
+          addEv('start',
+            '<span class="tag">' + esc(t) + '</span><span class="tag">' + mode + '</span>' +
+            ' 任务=' + esc(data.task_id || '') +
+            (data.run_id ? (' · run=' + esc(data.run_id)) : '') +
+            ' · ' + esc(data.message_preview || data.decision || ''));
+        } else if (t === 'token') {
+          if (answer.textContent === '运行中…' || answer.textContent === '等待人工确认…' || answer.textContent === 'HITL 恢复中…') {
+            answer.textContent = '';
+          }
+          answer.textContent += (data.delta || '');
+        } else if (t === 'node') {
+          const n = data.node || '';
+          if (n === 'query_rewrite' || data.query_rewrite_source != null || data.query_rewrite_text != null) {
+            renderRewriteCard(data);
+          } else if (n === 'plan_clf' || data.plan_clf_need != null || data.plan_clf_source != null) {
+            renderClfCard(data);
+          } else {
+            renderGenericNode(data);
+          }
+        } else if (t === 'hitl_required') {
+          addEv('node',
+            '<span class="tag">需要人工确认</span>工具=' + esc(data.tool || '') +
+            (data.mcp_target ? (' · MCP目标=' + esc(data.mcp_target)) : (' · 路径=' + esc(data.path || ''))));
+          showHitl(data);
+          answer.textContent = '等待人工确认…';
+          if (es) { es.close(); es = null; }
+          stop.disabled = true;
+          go.disabled = false;
+        } else if (t === 'cancelled') {
+          addEv('done', '<span class="tag">取消中</span>后端已确认停止本轮，正在收尾…');
+          answer.textContent = '正在取消…';
+        } else if (t === 'done') {
+          hideHitl();
+          const cancelled = data.status === 'cancelled' || data.cancelled;
+          addEv('done',
+            '<span class="tag">' + (cancelled ? '已取消' : '完成') + '</span>状态=' +
+            esc(data.status) + ' 步数=' + esc(data.steps));
+          if (cancelled) {
+            answer.textContent = data.answer || data.final_answer || '任务已取消';
+          } else {
+            answer.textContent = data.answer || data.final_answer || answer.textContent || '(empty)';
+          }
+          closeEs();
+        } else if (t === 'error') {
+          hideHitl();
+          addEv('error', '<span class="tag">错误</span>' + esc(data.error || ''));
+          answer.textContent = '错误：' + (data.error || '');
+          closeEs();
+        } else {
+          addEv('node', '<span class="tag">' + esc(t) + '</span>' + esc(JSON.stringify(data)));
+        }
+      };
+      es.onerror = () => {
+        addEv('error', '<span class="tag">sse</span>连接中断或后端错误（若已完成/等待确认可忽略）');
+        if (hitlBox.style.display === 'none') closeEs();
+        else { if (es) { es.close(); es = null; } }
+      };
+    }
+    function startHitlResume(decision) {
+      hideHitl();
+      const tid = currentThread();
+      if (!tid) { addEv('error', '无 thread，无法恢复'); return; }
+      answer.textContent = 'HITL 恢复中…';
+      go.disabled = true;
+      stop.disabled = false;
+      const q = new URLSearchParams({
+        thread_id: tid,
+        decision: decision,
+        note: document.getElementById('hitlNote').value || ''
+      });
+      es = new EventSource('/agent/hitl/resume?' + q.toString());
+      bindEsHandlers();
+    }
+    document.getElementById('hitlApprove').onclick = () => startHitlResume('approve');
+    document.getElementById('hitlReject').onclick = () => startHitlResume('reject');
+    stop.onclick = async () => {
+      // FE-STOP + RUN-ID：优先带 run_id 精确取消；无则回退 thread_id
+      clearStitchBuffer('用户停止');
+      const tid = currentThread();
+      const rid = currentRunId || '';
+      stop.disabled = true;
+      addEv('start', '<span class="tag">停止</span>先请求 /agent/cancel，再关闭本轮事件流');
+      if (rid || tid) {
+        try {
+          const q = new URLSearchParams();
+          if (tid) q.set('thread_id', tid);
+          if (rid) q.set('run_id', rid);
+          const r = await fetch('/agent/cancel?' + q.toString());
+          const body = await r.json();
+          addEv('done',
+            '<span class="tag">取消请求</span>ok=' + esc(body.ok) +
+            ' status=' + esc(body.status) +
+            ' thread=' + esc(body.thread_id) +
+            ' run=' + esc(body.run_id || ''));
+        } catch (err) {
+          addEv('error', '<span class="tag">取消请求失败</span>' + esc(err && err.message ? err.message : err));
+        }
+      } else {
+        addEv('error', '<span class="tag">停止</span>尚无 run_id/thread_id，仅关闭本轮事件流');
+      }
+      if (answer.textContent === '运行中…' || answer.textContent === 'HITL 恢复中…' ||
+          (answer.textContent || '').indexOf('组句中') === 0) {
+        answer.textContent = '已请求停止本轮任务';
+      }
+      closeEs();
+    };
+    document.getElementById('newChat').onclick = () => {
+      clearStitchBuffer('新对话');
+      closeEs();
+      hideHitl();
+      setThread('');
+      feed.innerHTML = '';
+      answer.textContent = '（新对话，尚未运行）';
+      addEv('start', '<span class="tag">提示</span>已清除 thread，下一次「开始」为新会话。');
+    };
+    go.onclick = () => commitStitchIntent();
+    msgBox.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      if (ev.shiftKey) return; // Shift+Enter 换行
+      ev.preventDefault();
+      commitStitchIntent();
+    });
+  </script>
+</body>
+</html>

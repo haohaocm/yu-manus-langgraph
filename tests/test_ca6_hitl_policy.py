@@ -35,9 +35,13 @@ def test_shell_blacklist_hard_deny():
     assert "blacklist" in v.reason
 
 
-def test_shell_normal_need_approve():
-    """普通 shell 需要批准。"""
-    v = classify_tool_call("run_shell", {"command": "python -c \"print(1)\""})
+def test_shell_normal_need_approve_when_trust_off():
+    """关闭工作根 shell 信任时，普通命令仍要批准。"""
+    v = classify_tool_call(
+        "run_shell",
+        {"command": "python -c \"print(1)\""},
+        hitl_trust_workspace_shell=False,
+    )
     assert v.decision == HitlDecision.NEED_APPROVE
     assert v.risk == "shell"
 

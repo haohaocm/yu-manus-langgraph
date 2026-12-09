@@ -22,6 +22,8 @@ HITL 编程可以想成两段：
 S0 拍板（摘要）：写文件默认要批；shell 黑名单硬拒、其余要批；只读自动。
 后续：``HITL_TRUST_WORKSPACE_WRITES`` 开启时，工作根内写盘可 allow_auto；
 路径出逃则 need_approve（人批后执行层沙箱仍可能拒绝根外写出）。
+``HITL_TRUST_WORKSPACE_SHELL`` 开启时，工作根内 cwd 的 run_shell 可 allow_auto；
+黑名单仍 hard_deny；cwd 出逃仍 need_approve。
 ==============================================================================
 """
 
@@ -404,12 +406,67 @@ def _classify_write_tool(
     )
 
 
+def _classify_shell_tool(
+    args: Mapping[str, Any],
+    *,
+    trust_workspace_shell: bool,
+    workspace_root: Path | None = None,
+) -> HitlVerdict:
+    """
+    判定 run_shell：先黑名单硬拒；信任开且 cwd 在工作根内 → 免批；否则要批。
+
+    cwd 取 ``working_directory``，缺省 ``.``（与工具默认一致）。
+    """
+    command = _shell_command_text(args)
+    hit = _match_shell_blacklist(command)
+    if hit:
+        return HitlVerdict(
+            decision=HitlDecision.HARD_DENY,
+            reason=hit,
+            risk="blocked",
+        )
+
+    cwd = str(args.get("working_directory") or args.get("cwd") or ".").strip() or "."
+
+    if not trust_workspace_shell:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason="run_shell requires approval"
+            + (f": {command[:120]}" if command else ""),
+            risk="shell",
+        )
+
+    try:
+        resolve_safe(cwd, root=workspace_root)
+    except PathSandboxError as exc:
+        return HitlVerdict(
+            decision=HitlDecision.NEED_APPROVE,
+            reason=(
+                "run_shell: working_directory outside workspace requires approval "
+                f"(cwd={cwd}; {exc})"
+            ),
+            risk="shell",
+        )
+
+    return HitlVerdict(
+        decision=HitlDecision.ALLOW_AUTO,
+        reason=(
+            "run_shell: cwd inside WORKSPACE_ROOT; "
+            "trusted auto-run (HITL_TRUST_WORKSPACE_SHELL)"
+            + (f" (cwd={cwd})" if cwd else "")
+            + (f": {command[:80]}" if command else "")
+        ),
+        risk="shell",
+    )
+
+
 def classify_tool_call(
     tool_name: str,
     args: Mapping[str, Any] | None = None,
     *,
     hitl_enabled: bool = True,
     hitl_trust_workspace_writes: bool = True,
+    hitl_trust_workspace_shell: bool = True,
     workspace_root: Path | None = None,
     schema: Mapping[str, Any] | str | None = None,
 ) -> HitlVerdict:
@@ -421,6 +478,7 @@ def classify_tool_call(
         args: 工具参数字典（shell 需要读 ``command``；写文件看 ``path``）
         hitl_enabled: 总开关；False 时全部视为 ``allow_auto``（方便单测/回滚）
         hitl_trust_workspace_writes: True 时工作根内写盘免批；出逃仍 need_approve
+        hitl_trust_workspace_shell: True 时工作根内 cwd 的 shell 免批；黑名单仍硬拒
         workspace_root: 可选，单测注入工作根；默认走配置解析
         schema: 可选工具说明书（MCP schema / 描述），供动态分级（HITL-DYN D1）
 
@@ -464,21 +522,12 @@ def classify_tool_call(
             workspace_root=workspace_root,
         )
 
-    # --- shell：先黑名单，再默认要批 ---
+    # --- shell：黑名单硬拒；根内 cwd 可信任免批 ---
     if name in _SHELL_TOOLS:
-        command = _shell_command_text(args)
-        hit = _match_shell_blacklist(command)
-        if hit:
-            return HitlVerdict(
-                decision=HitlDecision.HARD_DENY,
-                reason=hit,
-                risk="blocked",
-            )
-        return HitlVerdict(
-            decision=HitlDecision.NEED_APPROVE,
-            reason="run_shell requires approval"
-            + (f": {command[:120]}" if command else ""),
-            risk="shell",
+        return _classify_shell_tool(
+            args,
+            trust_workspace_shell=hitl_trust_workspace_shell,
+            workspace_root=workspace_root,
         )
 
     # --- MCP 网关：结合内层名 + arguments + 可选 schema ---

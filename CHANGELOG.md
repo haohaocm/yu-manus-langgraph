@@ -2,6 +2,24 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.9 — 2026-12-09
+
+对话壳成为主入口（DSH 布局）；工作根 shell 信任；算法/MCP dogfood 文档收口。
+
+### 新增 / 强化
+
+- **FE-CHAT-A / FE-STATIC**：`app/static/chat/`；`/` 对话壳；`/stream`、`/legacy-run` 兼容；`main.py` 去内嵌 HTML
+- **FE-DSH-UI**：用户右气泡、AI 左正文、思考小字、完成后自动折叠、浅色大 Composer
+- **HITL-SHELL-TRUST**：`HITL_TRUST_WORKSPACE_SHELL`（根内 cwd 免批 / 出逃要批 / 黑名单硬拒）
+- **文档**：[`对话壳前端使用与启动.md`](doc/knowledge/对话壳前端使用与启动.md)；完成情况 v1.12.9
+- **实战记录**：DOGFOOD-ALGO two_sum；LIVE-MCP 烟测与多题中止记录
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.9.md`](doc/development/平台完成情况-v1.12.9.md)
+- 前端指南：[`doc/knowledge/对话壳前端使用与启动.md`](doc/knowledge/对话壳前端使用与启动.md)
+- 下一意向：**FE-CHAT-B**（IDE 壳）/ ALGO-MEDIUM / LEARN-CODELOOP
+
 ## 1.12.8 — 2026-12-08
 
 写项目能力加固：路径感知并行、写后增量索引、工作区文档；算法评测目录；晚间联调（shell HITL 仍为自动跑测卡点）。
