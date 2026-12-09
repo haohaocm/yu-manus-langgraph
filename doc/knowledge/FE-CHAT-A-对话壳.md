@@ -4,7 +4,7 @@
 **静态目录：** `app/static/chat/`  
 **对标：** DSH 对话布局（用户右 / AI 左 / 思考小字折叠）+ Cursor 能力集  
 **视觉迭代：** **FE-DSH-UI**（浅色主区；[计划](../development/plans/2026-12-09-FE-DSH-UI.md)）  
-**后置：** 阶段 B = IDE 壳（文件树/编辑器/终端）→ 待办 **FE-CHAT-B**
+**阶段 B：** [FE-CHAT-B-IDE壳.md](FE-CHAT-B-IDE壳.md)（文件树 / Monaco / 命令输出）已落地
 
 ## 布局
 

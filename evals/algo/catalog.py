@@ -30,8 +30,23 @@ class AlgoCase:
 
 
 def get_algo_catalog() -> list[AlgoCase]:
-    """返回全部已挂参考解与用例的算法题。"""
-    return list(_CATALOG)
+    """返回全部已挂参考解与用例的算法题（统一附带 outputs/{entry}.py 落盘约定）。"""
+    out: list[AlgoCase] = []
+    for c in _CATALOG:
+        hint = f" 写入 outputs/{c.entry}.py，函数名必须为 `{c.entry}`。"
+        prompt = c.prompt if "outputs/" in c.prompt else c.prompt + hint
+        out.append(
+            AlgoCase(
+                id=c.id,
+                title=c.title,
+                difficulty=c.difficulty,
+                tags=c.tags,
+                prompt=prompt,
+                entry=c.entry,
+                cases=c.cases,
+            )
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -185,8 +200,8 @@ _CATALOG: list[AlgoCase] = [
         difficulty="easy",
         tags=("tree",),
         prompt=(
-            "invert_tree_levels(levels)->list[list[int|None]]："
-            "层序含 None 占位的二叉树翻转后的层序（同长度占位约定见 solutions）。"
+            "invert_tree_levels(levels)->list[int|None]："
+            "层序（可含 None）表示的二叉树左右翻转后，返回同长度层序列表。"
         ),
         entry="invert_tree_levels",
         cases=(
@@ -231,6 +246,8 @@ _CATALOG: list[AlgoCase] = [
             (([-1, 0, 1, 2, -1, -4],), [[-1, -1, 2], [-1, 0, 1]]),
             (([0, 1, 1],), []),
             (([0, 0, 0],), [[0, 0, 0]]),
+            (([],), []),
+            (([1, 2, -3],), [[-3, 1, 2]]),
         ),
     ),
     AlgoCase(
@@ -256,6 +273,8 @@ _CATALOG: list[AlgoCase] = [
         entry="group_anagrams",
         cases=(
             ((["eat", "tea", "tan", "ate", "nat", "bat"],), "special:anagram_groups"),
+            (([""],), "special:anagram_groups"),
+            ((["a"],), "special:anagram_groups"),
         ),
     ),
     AlgoCase(
@@ -269,6 +288,8 @@ _CATALOG: list[AlgoCase] = [
             (([1, 2, 5], 11), 3),
             (([2], 3), -1),
             (([1], 0), 0),
+            (([1, 2, 5], 0), 0),
+            (([2, 5, 10, 1], 27), 4),
         ),
     ),
     AlgoCase(
@@ -436,6 +457,295 @@ _CATALOG: list[AlgoCase] = [
             (("a", "b"), False),
             (("aa", "ab"), False),
             (("aa", "aab"), True),
+        ),
+    ),
+    # ----- Hot100 主题 medium 补齐 -----
+    AlgoCase(
+        id="container_with_most_water",
+        title="盛最多水的容器",
+        difficulty="medium",
+        tags=("array", "two_pointers"),
+        prompt="max_area(height)->int：两直线与 x 轴构成容器的最大盛水量。",
+        entry="max_area",
+        cases=(
+            (([1, 8, 6, 2, 5, 4, 8, 3, 7],), 49),
+            (([1, 1],), 1),
+            (([4, 3, 2, 1, 4],), 16),
+            (([1, 2, 1],), 2),
+        ),
+    ),
+    AlgoCase(
+        id="longest_palindrome_substr",
+        title="最长回文子串",
+        difficulty="medium",
+        tags=("string",),
+        prompt="longest_palindrome(s)->str：返回一个最长回文子串（多解时返回任一即可，本测例唯一）。",
+        entry="longest_palindrome",
+        cases=(
+            (("babad",), "special:longest_palindrome"),
+            (("cbbd",), "special:longest_palindrome"),
+            (("a",), "special:longest_palindrome"),
+            (("ac",), "special:longest_palindrome"),
+        ),
+    ),
+    AlgoCase(
+        id="top_k_frequent",
+        title="前 K 个高频元素",
+        difficulty="medium",
+        tags=("hash", "heap"),
+        prompt="top_k_frequent(nums, k)->list[int]：出现频率前 k 高的元素；同频时较小值优先；顺序按频率降序。",
+        entry="top_k_frequent",
+        cases=(
+            (([1, 1, 1, 2, 2, 3], 2), [1, 2]),
+            (([1], 1), [1]),
+            (([4, 1, -1, 2, -1, 2, 3], 2), [-1, 2]),
+        ),
+    ),
+    AlgoCase(
+        id="combination_sum",
+        title="组合总和",
+        difficulty="medium",
+        tags=("backtrack",),
+        prompt="combination_sum(candidates, target)->list[list[int]]：可重复选，组和为 target；组内非降序。",
+        entry="combination_sum",
+        cases=(
+            (([2, 3, 6, 7], 7), "special:combo_set:[[2,2,3],[7]]"),
+            (([2, 3, 5], 8), "special:combo_set:[[2,2,2,2],[2,3,3],[3,5]]"),
+            (([2], 1), "special:combo_set:[]"),
+        ),
+    ),
+    AlgoCase(
+        id="permute",
+        title="全排列",
+        difficulty="medium",
+        tags=("backtrack",),
+        prompt="permute(nums)->list[list[int]]：不含重复数字的全排列。",
+        entry="permute",
+        cases=(
+            (([1, 2, 3],), "special:perm_set:[[1,2,3],[1,3,2],[2,1,3],[2,3,1],[3,1,2],[3,2,1]]"),
+            (([0, 1],), "special:perm_set:[[0,1],[1,0]]"),
+            (([1],), "special:perm_set:[[1]]"),
+        ),
+    ),
+    AlgoCase(
+        id="sort_colors",
+        title="颜色分类",
+        difficulty="medium",
+        tags=("array", "two_pointers"),
+        prompt="sort_colors(nums)->list[int]：仅含 0/1/2，排序后返回（可新列表）。",
+        entry="sort_colors",
+        cases=(
+            (([2, 0, 2, 1, 1, 0],), [0, 0, 1, 1, 2, 2]),
+            (([2, 0, 1],), [0, 1, 2]),
+            (([0],), [0]),
+            (([1, 2, 0],), [0, 1, 2]),
+        ),
+    ),
+    AlgoCase(
+        id="decode_ways",
+        title="解码方法",
+        difficulty="medium",
+        tags=("dp", "string"),
+        prompt="num_decodings(s)->int：字母映射 1..26，数字串解码方法数；含前导 0 则非法段。",
+        entry="num_decodings",
+        cases=(
+            (("12",), 2),
+            (("226",), 3),
+            (("06",), 0),
+            (("0",), 0),
+            (("10",), 1),
+            (("27",), 1),
+        ),
+    ),
+    AlgoCase(
+        id="spiral_matrix",
+        title="螺旋矩阵",
+        difficulty="medium",
+        tags=("array", "matrix"),
+        prompt="spiral_order(matrix)->list[int]：顺时针螺旋遍历。",
+        entry="spiral_order",
+        cases=(
+            (([[1, 2, 3], [4, 5, 6], [7, 8, 9]],), [1, 2, 3, 6, 9, 8, 7, 4, 5]),
+            (([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]],), [1, 2, 3, 4, 8, 12, 11, 10, 9, 5, 6, 7]),
+            (([[1]],), [1]),
+        ),
+    ),
+    # ----- Hot100 主题 hard -----
+    AlgoCase(
+        id="trapping_rain_water",
+        title="接雨水",
+        difficulty="hard",
+        tags=("array", "two_pointers"),
+        prompt="trap(height)->int：柱状图能接的雨水总量。",
+        entry="trap",
+        cases=(
+            (([0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1],), 6),
+            (([4, 2, 0, 3, 2, 5],), 9),
+            (([],), 0),
+            (([3, 1, 2],), 1),
+            (([5, 4, 1, 2],), 1),
+        ),
+    ),
+    AlgoCase(
+        id="min_window_substring",
+        title="最小覆盖子串",
+        difficulty="hard",
+        tags=("string", "sliding_window"),
+        prompt="min_window(s, t)->str：s 中覆盖 t 全部字符的最短子串；无则空串。",
+        entry="min_window",
+        cases=(
+            (("ADOBECODEBANC", "ABC"), "BANC"),
+            (("a", "a"), "a"),
+            (("a", "aa"), ""),
+            (("ab", "b"), "b"),
+        ),
+    ),
+    AlgoCase(
+        id="longest_valid_parentheses",
+        title="最长有效括号",
+        difficulty="hard",
+        tags=("string", "stack"),
+        prompt="longest_valid_parentheses(s)->int：最长有效括号子串长度。",
+        entry="longest_valid_parentheses",
+        cases=(
+            (("(()",), 2),
+            ((")()())",), 4),
+            (("",), 0),
+            (("()(()",), 2),
+            (("()()",), 4),
+        ),
+    ),
+    AlgoCase(
+        id="edit_distance",
+        title="编辑距离",
+        difficulty="hard",
+        tags=("dp", "string"),
+        prompt="min_distance(word1, word2)->int：插入/删除/替换的最少次数。",
+        entry="min_distance",
+        cases=(
+            (("horse", "ros"), 3),
+            (("intention", "execution"), 5),
+            (("", ""), 0),
+            (("a", ""), 1),
+            (("", "a"), 1),
+        ),
+    ),
+    AlgoCase(
+        id="first_missing_positive",
+        title="缺失的第一个正数",
+        difficulty="hard",
+        tags=("array",),
+        prompt="first_missing_positive(nums)->int：未出现的最小正整数（可改 nums）。",
+        entry="first_missing_positive",
+        cases=(
+            (([1, 2, 0],), 3),
+            (([3, 4, -1, 1],), 2),
+            (([7, 8, 9, 11, 12],), 1),
+            (([1],), 2),
+            (([2, 1],), 3),
+        ),
+    ),
+    AlgoCase(
+        id="largest_rectangle_histogram",
+        title="柱状图中最大的矩形",
+        difficulty="hard",
+        tags=("stack", "array"),
+        prompt="largest_rectangle_area(heights)->int：柱状图中最大矩形面积。",
+        entry="largest_rectangle_area",
+        cases=(
+            (([2, 1, 5, 6, 2, 3],), 10),
+            (([2, 4],), 4),
+            (([1],), 1),
+            (([0, 0],), 0),
+            (([1, 1, 1],), 3),
+        ),
+    ),
+    AlgoCase(
+        id="median_two_sorted",
+        title="寻找两个正序数组的中位数",
+        difficulty="hard",
+        tags=("binary_search", "array"),
+        prompt="find_median_sorted_arrays(nums1, nums2)->float：两升序数组合并中位数。",
+        entry="find_median_sorted_arrays",
+        cases=(
+            (([1, 3], [2]), 2.0),
+            (([1, 2], [3, 4]), 2.5),
+            (([], [1]), 1.0),
+            (([2], []), 2.0),
+            (([0, 0], [0, 0]), 0.0),
+        ),
+    ),
+    AlgoCase(
+        id="regular_expression_matching",
+        title="正则表达式匹配",
+        difficulty="hard",
+        tags=("dp", "string"),
+        prompt="is_match(s, p)->bool：'.' 配任意单字符，'*' 配前一元素零次或多次；是否完整匹配。",
+        entry="is_match",
+        cases=(
+            (("aa", "a"), False),
+            (("aa", "a*"), True),
+            (("ab", ".*"), True),
+            (("aab", "c*a*b"), True),
+            (("mississippi", "mis*is*p*."), False),
+            (("", ""), True),
+            (("", "a*"), True),
+        ),
+    ),
+    AlgoCase(
+        id="sliding_window_maximum",
+        title="滑动窗口最大值",
+        difficulty="hard",
+        tags=("deque", "array"),
+        prompt="max_sliding_window(nums, k)->list[int]：窗口长度 k 的最大值序列。",
+        entry="max_sliding_window",
+        cases=(
+            (([1, 3, -1, -3, 5, 3, 6, 7], 3), [3, 3, 5, 5, 6, 7]),
+            (([1], 1), [1]),
+            (([9, 11], 2), [11]),
+            (([4, -2], 2), [4]),
+        ),
+    ),
+    AlgoCase(
+        id="binary_tree_max_path_sum",
+        title="二叉树中的最大路径和（层序）",
+        difficulty="hard",
+        tags=("tree", "dfs"),
+        prompt="max_path_sum_levels(levels)->int：层序（含 None）二叉树任意路径最大和（节点值可负）。",
+        entry="max_path_sum_levels",
+        cases=(
+            (([1, 2, 3],), 6),
+            (([-10, 9, 20, None, None, 15, 7],), 42),
+            (([-3],), -3),
+            (([2, -1],), 2),
+        ),
+    ),
+    AlgoCase(
+        id="word_ladder_length",
+        title="单词接龙（最短变换长度）",
+        difficulty="hard",
+        tags=("bfs", "graph"),
+        prompt="ladder_length(begin, end, word_list)->int：每次改一字母，最短变换序列长度；不可达 0。",
+        entry="ladder_length",
+        cases=(
+            (("hit", "cog", ["hot", "dot", "dog", "lot", "log", "cog"]), 5),
+            (("hit", "cog", ["hot", "dot", "dog", "lot", "log"]), 0),
+            (("a", "c", ["a", "b", "c"]), 2),
+        ),
+    ),
+    AlgoCase(
+        id="n_queens_count",
+        title="N 皇后 II（解的数量）",
+        difficulty="hard",
+        tags=("backtrack",),
+        prompt="total_n_queens(n)->int：n 皇后互不攻击的摆法数量。",
+        entry="total_n_queens",
+        cases=(
+            ((4,), 2),
+            ((1,), 1),
+            ((5,), 10),
+            ((6,), 4),
+            ((8,), 92),
         ),
     ),
 ]

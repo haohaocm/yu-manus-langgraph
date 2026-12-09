@@ -4,6 +4,8 @@
 
 | 文档 | 说明 |
 |------|------|
+| [FE-CHAT-B-IDE壳.md](FE-CHAT-B-IDE壳.md) | 对话旁文件树 / Monaco / 命令输出 |
+| [EVAL-HOT100-JUDGE.md](EVAL-HOT100-JUDGE.md) | 算法真判题 + Hot100 扩题（非 print OK） |
 | [对话壳前端使用与启动.md](对话壳前端使用与启动.md) | **主入口 `/` 对话壳**：启动、用法、HITL/Stop、静态目录 |
 | [FE-CHAT-A-对话壳.md](FE-CHAT-A-对话壳.md) | 对话壳能力与 DSH 布局 |
 | [HITL-工作根shell信任.md](HITL-工作根shell信任.md) | 工作根内 shell 免批策略 |

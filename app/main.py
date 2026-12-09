@@ -1,7 +1,7 @@
 """
 FastAPI 入口（端口默认 8200）。
 
-以后 Java 业务侧只需转发到本服务；浏览器主入口 GET / 为对话壳；正式接口 POST /agent/run。
+以后 Java 业务侧只需转发到本服务；浏览器主入口 GET / 为对话+IDE 壳；正式接口 POST /agent/run。
 """
 
 from __future__ import annotations
@@ -28,9 +28,11 @@ from app.manus import (
 from app.runtime.cancel_registry import active_run_id, is_cancelled, request_cancel
 from app.search.compare_demo import compare_bge_search
 from app.search.embed import EmbeddingError, get_embedder
+from app.api.workspace import router as workspace_router
 from app.tasks.store import get_task_store
 
 app = FastAPI(title="yu-manus-langgraph", version=__version__)
+app.include_router(workspace_router)
 app.mount(
     "/static",
     StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),

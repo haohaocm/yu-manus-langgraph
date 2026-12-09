@@ -20,49 +20,78 @@
       </div>
     </aside>
 
-    <main id="main">
-      <header id="topBar">
-        <div class="top-left">
-          <span id="runStatus" class="status-pill idle">空闲</span>
-          <code id="tidLabel" class="tid" title="thread_id">—</code>
-        </div>
-        <div class="top-right">
-          <label class="chk"><input type="checkbox" id="devToggle" /> 开发者事件</label>
-          <label class="steps-lab">步数
-            <input id="maxSteps" type="number" min="1" max="50" value="12" />
-          </label>
-        </div>
-      </header>
+    <div id="center">
+      <main id="main">
+        <header id="topBar">
+          <div class="top-left">
+            <span id="runStatus" class="status-pill idle">空闲</span>
+            <code id="tidLabel" class="tid" title="thread_id">—</code>
+          </div>
+          <div class="top-right">
+            <label class="chk"><input type="checkbox" id="devToggle" /> 开发者事件</label>
+            <label class="steps-lab">步数
+              <input id="maxSteps" type="number" min="1" max="50" value="12" />
+            </label>
+            <button type="button" id="btnToggleIde" class="btn secondary" title="显示/隐藏工作区">工作区</button>
+          </div>
+        </header>
 
-      <div id="timeline" class="timeline" aria-live="polite">
-        <div id="emptyState" class="empty">
-          <h1>YuManus</h1>
-          <p>用自然语言让 Agent 读写工作区、跑测、调用 MCP。Enter 发送，Shift+Enter 换行。</p>
-          <div class="examples">
-            <button type="button" class="ex" data-msg="请用 list_dir 看工作区根目录，然后 terminate，outcome=success。">摸一下目录</button>
-            <button type="button" class="ex" data-msg="写 outputs/hello.txt 内容为 hello，然后 terminate 成功结束。">写个小文件</button>
-            <button type="button" class="ex" data-msg="请调用 MCP echo，arguments_json 为 {&quot;text&quot;:&quot;hi&quot;}，再 terminate。">试一下 MCP</button>
+        <div id="timeline" class="timeline" aria-live="polite">
+          <div id="emptyState" class="empty">
+            <h1>YuManus</h1>
+            <p>对话在左、工作区在右。Enter 发送，Shift+Enter 换行。HITL 中的 path 可点开编辑器。</p>
+            <div class="examples">
+              <button type="button" class="ex" data-msg="请用 list_dir 看工作区根目录，然后 terminate，outcome=success。">摸一下目录</button>
+              <button type="button" class="ex" data-msg="写 outputs/hello.txt 内容为 hello，然后 terminate 成功结束。">写个小文件</button>
+              <button type="button" class="ex" data-msg="请调用 MCP echo，arguments_json 为 {&quot;text&quot;:&quot;hi&quot;}，再 terminate。">试一下 MCP</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div id="devDrawer" class="dev-drawer" hidden>
-        <div class="dev-head">原始 SSE</div>
-        <pre id="devFeed"></pre>
-      </div>
-
-      <footer id="composer">
-        <div class="composer-card">
-          <textarea id="input" rows="3" placeholder="发消息或创建任务…"></textarea>
-          <div class="composer-actions">
-            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
-            <button type="button" id="btnStop" class="btn danger" disabled>Stop</button>
-            <button type="button" id="btnSend" class="btn primary">发送</button>
-          </div>
+        <div id="devDrawer" class="dev-drawer" hidden>
+          <div class="dev-head">原始 SSE</div>
+          <pre id="devFeed"></pre>
         </div>
-      </footer>
-    </main>
+
+        <section id="termPanel" class="term-panel" aria-label="命令输出">
+          <div class="term-head">
+            <button type="button" id="btnTermToggle" class="term-toggle">命令输出</button>
+            <button type="button" id="btnTermClear" class="btn ghost tiny">清</button>
+          </div>
+          <pre id="termFeed" class="term-feed"></pre>
+        </section>
+
+        <footer id="composer">
+          <div class="composer-card">
+            <textarea id="input" rows="3" placeholder="发消息或创建任务…"></textarea>
+            <div class="composer-actions">
+              <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+              <button type="button" id="btnStop" class="btn danger" disabled>Stop</button>
+              <button type="button" id="btnSend" class="btn primary">发送</button>
+            </div>
+          </div>
+        </footer>
+      </main>
+    </div>
+
+    <aside id="ide" aria-label="工作区">
+      <div class="ide-head">
+        <span>工作区</span>
+        <button type="button" id="btnTreeRefresh" class="btn ghost tiny" title="刷新树">↻</button>
+        <button type="button" id="btnSaveFile" class="btn secondary tiny" disabled>保存</button>
+      </div>
+      <div class="ide-body">
+        <div id="fileTree" class="file-tree"></div>
+        <div class="editor-pane">
+          <div id="editorPath" class="editor-path">未打开文件</div>
+          <div id="monacoHost" class="monaco-host"></div>
+          <textarea id="editorFallback" class="editor-fallback" hidden spellcheck="false"></textarea>
+        </div>
+      </div>
+    </aside>
   </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script src="/static/chat/chat.js"></script>
 </body>
 </html>

@@ -381,9 +381,407 @@ def can_construct(ransom: str, magazine: str) -> bool:
     return all(have[c] >= n for c, n in need.items())
 
 
+# ----- Hot100 medium -----
+
+
+def max_area(height: list[int]) -> int:
+    """盛最多水的容器。"""
+    lo, hi = 0, len(height) - 1
+    best = 0
+    while lo < hi:
+        best = max(best, min(height[lo], height[hi]) * (hi - lo))
+        if height[lo] < height[hi]:
+            lo += 1
+        else:
+            hi -= 1
+    return best
+
+
+def longest_palindrome(s: str) -> str:
+    """最长回文子串（中心扩展；多解取先遇到的）。"""
+    if not s:
+        return ""
+    start = end = 0
+
+    def expand(l: int, r: int) -> tuple[int, int]:
+        while l >= 0 and r < len(s) and s[l] == s[r]:
+            l -= 1
+            r += 1
+        return l + 1, r - 1
+
+    for i in range(len(s)):
+        for l, r in (expand(i, i), expand(i, i + 1)):
+            if r - l > end - start:
+                start, end = l, r
+    return s[start : end + 1]
+
+
+def top_k_frequent(nums: list[int], k: int) -> list[int]:
+    """频率前 k；同频较小值优先；结果按频率降序。"""
+    cnt = Counter(nums)
+    items = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [x for x, _ in items[:k]]
+
+
+def combination_sum(candidates: list[int], target: int) -> list[list[int]]:
+    """组合总和（可重复）。"""
+    candidates = sorted(candidates)
+    res: list[list[int]] = []
+
+    def dfs(start: int, remain: int, path: list[int]) -> None:
+        if remain == 0:
+            res.append(path[:])
+            return
+        for i in range(start, len(candidates)):
+            c = candidates[i]
+            if c > remain:
+                break
+            path.append(c)
+            dfs(i, remain - c, path)
+            path.pop()
+
+    dfs(0, target, [])
+    return res
+
+
+def permute(nums: list[int]) -> list[list[int]]:
+    """全排列。"""
+    res: list[list[int]] = []
+
+    def dfs(path: list[int], used: list[bool]) -> None:
+        if len(path) == len(nums):
+            res.append(path[:])
+            return
+        for i, x in enumerate(nums):
+            if used[i]:
+                continue
+            used[i] = True
+            path.append(x)
+            dfs(path, used)
+            path.pop()
+            used[i] = False
+
+    dfs([], [False] * len(nums))
+    return res
+
+
+def sort_colors(nums: list[int]) -> list[int]:
+    """颜色分类 0/1/2。"""
+    a = list(nums)
+    lo = mid = 0
+    hi = len(a) - 1
+    while mid <= hi:
+        if a[mid] == 0:
+            a[lo], a[mid] = a[mid], a[lo]
+            lo += 1
+            mid += 1
+        elif a[mid] == 1:
+            mid += 1
+        else:
+            a[mid], a[hi] = a[hi], a[mid]
+            hi -= 1
+    return a
+
+
+def num_decodings(s: str) -> int:
+    """解码方法数。"""
+    if not s or s[0] == "0":
+        return 0
+    n = len(s)
+    dp0, dp1 = 1, 1  # dp[i-2], dp[i-1]
+    for i in range(1, n):
+        cur = 0
+        if s[i] != "0":
+            cur += dp1
+        two = int(s[i - 1 : i + 1])
+        if 10 <= two <= 26:
+            cur += dp0
+        dp0, dp1 = dp1, cur
+        if dp1 == 0:
+            return 0
+    return dp1
+
+
+def spiral_order(matrix: list[list[int]]) -> list[int]:
+    """螺旋遍历。"""
+    if not matrix:
+        return []
+    res: list[int] = []
+    top, bottom = 0, len(matrix) - 1
+    left, right = 0, len(matrix[0]) - 1
+    while top <= bottom and left <= right:
+        for j in range(left, right + 1):
+            res.append(matrix[top][j])
+        top += 1
+        for i in range(top, bottom + 1):
+            res.append(matrix[i][right])
+        right -= 1
+        if top <= bottom:
+            for j in range(right, left - 1, -1):
+                res.append(matrix[bottom][j])
+            bottom -= 1
+        if left <= right:
+            for i in range(bottom, top - 1, -1):
+                res.append(matrix[i][left])
+            left += 1
+    return res
+
+
+# ----- Hot100 hard -----
+
+
+def trap(height: list[int]) -> int:
+    """接雨水。"""
+    if not height:
+        return 0
+    lo, hi = 0, len(height) - 1
+    left_max = right_max = 0
+    water = 0
+    while lo < hi:
+        if height[lo] < height[hi]:
+            left_max = max(left_max, height[lo])
+            water += left_max - height[lo]
+            lo += 1
+        else:
+            right_max = max(right_max, height[hi])
+            water += right_max - height[hi]
+            hi -= 1
+    return water
+
+
+def min_window(s: str, t: str) -> str:
+    """最小覆盖子串。"""
+    if not t or not s:
+        return ""
+    need = Counter(t)
+    missing = len(t)
+    best_len = float("inf")
+    best = (0, 0)
+    left = 0
+    window: Counter[str] = Counter()
+    for right, ch in enumerate(s):
+        window[ch] += 1
+        if need[ch] > 0 and window[ch] <= need[ch]:
+            missing -= 1
+        while missing == 0 and left <= right:
+            if right - left + 1 < best_len:
+                best_len = right - left + 1
+                best = (left, right + 1)
+            out = s[left]
+            window[out] -= 1
+            if need[out] > 0 and window[out] < need[out]:
+                missing += 1
+            left += 1
+    return "" if best_len == float("inf") else s[best[0] : best[1]]
+
+
+def longest_valid_parentheses(s: str) -> int:
+    """最长有效括号。"""
+    best = 0
+    st = [-1]
+    for i, ch in enumerate(s):
+        if ch == "(":
+            st.append(i)
+        else:
+            st.pop()
+            if not st:
+                st.append(i)
+            else:
+                best = max(best, i - st[-1])
+    return best
+
+
+def min_distance(word1: str, word2: str) -> int:
+    """编辑距离。"""
+    m, n = len(word1), len(word2)
+    dp = list(range(n + 1))
+    for i in range(1, m + 1):
+        prev = dp[0]
+        dp[0] = i
+        for j in range(1, n + 1):
+            cur = dp[j]
+            if word1[i - 1] == word2[j - 1]:
+                dp[j] = prev
+            else:
+                dp[j] = 1 + min(prev, dp[j], dp[j - 1])
+            prev = cur
+    return dp[n]
+
+
+def first_missing_positive(nums: list[int]) -> int:
+    """缺失的第一个正数。"""
+    a = list(nums)
+    n = len(a)
+    for i in range(n):
+        while 1 <= a[i] <= n and a[a[i] - 1] != a[i]:
+            j = a[i] - 1
+            a[i], a[j] = a[j], a[i]
+    for i in range(n):
+        if a[i] != i + 1:
+            return i + 1
+    return n + 1
+
+
+def largest_rectangle_area(heights: list[int]) -> int:
+    """柱状图最大矩形。"""
+    st: list[int] = []
+    best = 0
+    hs = heights + [0]
+    for i, h in enumerate(hs):
+        while st and hs[st[-1]] > h:
+            height = hs[st.pop()]
+            width = i if not st else i - st[-1] - 1
+            best = max(best, height * width)
+        st.append(i)
+    return best
+
+
+def find_median_sorted_arrays(nums1: list[int], nums2: list[int]) -> float:
+    """两升序数组中位数（归并取中，测例规模小）。"""
+    i = j = 0
+    merged: list[int] = []
+    while i < len(nums1) and j < len(nums2):
+        if nums1[i] <= nums2[j]:
+            merged.append(nums1[i])
+            i += 1
+        else:
+            merged.append(nums2[j])
+            j += 1
+    merged.extend(nums1[i:])
+    merged.extend(nums2[j:])
+    m = len(merged)
+    if m % 2:
+        return float(merged[m // 2])
+    return (merged[m // 2 - 1] + merged[m // 2]) / 2.0
+
+
+def is_match(s: str, p: str) -> bool:
+    """正则 '.' 与 '*' 匹配。"""
+    m, n = len(s), len(p)
+    dp = [[False] * (n + 1) for _ in range(m + 1)]
+    dp[0][0] = True
+    for j in range(2, n + 1):
+        if p[j - 1] == "*":
+            dp[0][j] = dp[0][j - 2]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if p[j - 1] == "*":
+                dp[i][j] = dp[i][j - 2]
+                if p[j - 2] in (s[i - 1], "."):
+                    dp[i][j] = dp[i][j] or dp[i - 1][j]
+            elif p[j - 1] in (s[i - 1], "."):
+                dp[i][j] = dp[i - 1][j - 1]
+    return dp[m][n]
+
+
+def max_sliding_window(nums: list[int], k: int) -> list[int]:
+    """滑动窗口最大值。"""
+    if not nums or k <= 0:
+        return []
+    q: deque[int] = deque()
+    out: list[int] = []
+    for i, x in enumerate(nums):
+        while q and q[0] <= i - k:
+            q.popleft()
+        while q and nums[q[-1]] <= x:
+            q.pop()
+        q.append(i)
+        if i >= k - 1:
+            out.append(nums[q[0]])
+    return out
+
+
+def max_path_sum_levels(levels: list[Any]) -> int:
+    """层序二叉树最大路径和。"""
+    if not levels or levels[0] is None:
+        return 0
+
+    class _Node:
+        __slots__ = ("val", "left", "right")
+
+        def __init__(self, val: int) -> None:
+            self.val = val
+            self.left = None
+            self.right = None
+
+    nodes: list[_Node | None] = []
+    for v in levels:
+        nodes.append(None if v is None else _Node(int(v)))
+    n = len(nodes)
+    for i, node in enumerate(nodes):
+        if node is None:
+            continue
+        li, ri = 2 * i + 1, 2 * i + 2
+        if li < n:
+            node.left = nodes[li]
+        if ri < n:
+            node.right = nodes[ri]
+    best = levels[0]
+
+    def dfs(node: _Node | None) -> int:
+        nonlocal best
+        if node is None:
+            return 0
+        left = max(dfs(node.left), 0)
+        right = max(dfs(node.right), 0)
+        best = max(best, node.val + left + right)
+        return node.val + max(left, right)
+
+    dfs(nodes[0])
+    return int(best)
+
+
+def ladder_length(begin: str, end: str, word_list: list[str]) -> int:
+    """单词接龙最短长度。"""
+    words = set(word_list)
+    if end not in words:
+        return 0
+    q: deque[tuple[str, int]] = deque([(begin, 1)])
+    seen = {begin}
+    while q:
+        word, dist = q.popleft()
+        if word == end:
+            return dist
+        for i in range(len(word)):
+            for c in "abcdefghijklmnopqrstuvwxyz":
+                nxt = word[:i] + c + word[i + 1 :]
+                if nxt in words and nxt not in seen:
+                    seen.add(nxt)
+                    q.append((nxt, dist + 1))
+    return 0
+
+
+def total_n_queens(n: int) -> int:
+    """N 皇后解的数量。"""
+    cols: set[int] = set()
+    diag1: set[int] = set()
+    diag2: set[int] = set()
+    count = 0
+
+    def dfs(r: int) -> None:
+        nonlocal count
+        if r == n:
+            count += 1
+            return
+        for c in range(n):
+            if c in cols or (r - c) in diag1 or (r + c) in diag2:
+                continue
+            cols.add(c)
+            diag1.add(r - c)
+            diag2.add(r + c)
+            dfs(r + 1)
+            cols.remove(c)
+            diag1.remove(r - c)
+            diag2.remove(r + c)
+
+    dfs(0)
+    return count
+
+
 def get_entry(name: str):
     """按 catalog.entry 名取参考解函数。"""
     fn = globals().get(name)
     if not callable(fn):
         raise KeyError(f"unknown algo entry: {name}")
     return fn
+

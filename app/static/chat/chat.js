@@ -1,17 +1,18 @@
 /**
- * FE-DSH-UI：DSH 风格对话壳。
- * 用户右气泡 / AI 左栏；过程写入思考块，完成后 collapseThink。
- * API：/agent/stream、/agent/hitl/resume、/agent/cancel；会话 localStorage。
+ * FE-CHAT-B：DSH 对话壳 + 工作区文件树 / Monaco / 命令输出。
+ * API：/agent/stream、hitl/resume、cancel；/workspace/tree|file。
  */
 (function () {
   "use strict";
 
   const SESS_KEY = "yu_manus_chat_sessions_v1";
   const CUR_KEY = "yu_manus_chat_current_thread";
+  const IDE_KEY = "yu_manus_ide_open";
   const THINK_LINE_MAX = 220;
   const THINK_LINES_CAP = 80;
 
   const el = {
+    app: document.getElementById("app"),
     timeline: document.getElementById("timeline"),
     empty: document.getElementById("emptyState"),
     input: document.getElementById("input"),
@@ -25,6 +26,17 @@
     devToggle: document.getElementById("devToggle"),
     devDrawer: document.getElementById("devDrawer"),
     devFeed: document.getElementById("devFeed"),
+    fileTree: document.getElementById("fileTree"),
+    editorPath: document.getElementById("editorPath"),
+    monacoHost: document.getElementById("monacoHost"),
+    editorFallback: document.getElementById("editorFallback"),
+    btnTreeRefresh: document.getElementById("btnTreeRefresh"),
+    btnSaveFile: document.getElementById("btnSaveFile"),
+    btnToggleIde: document.getElementById("btnToggleIde"),
+    termPanel: document.getElementById("termPanel"),
+    termFeed: document.getElementById("termFeed"),
+    btnTermToggle: document.getElementById("btnTermToggle"),
+    btnTermClear: document.getElementById("btnTermClear"),
   };
 
   let es = null;
@@ -33,6 +45,11 @@
   /** @type {{ wrap: HTMLElement, think: HTMLDetailsElement, body: HTMLElement, answer: HTMLElement, steps: number } | null} */
   let turn = null;
   let running = false;
+  let treePath = ".";
+  let openFilePath = "";
+  let monacoEditor = null;
+  let monacoReady = false;
+  let useFallbackEditor = false;
 
   function esc(s) {
     return String(s == null ? "" : s)
@@ -44,11 +61,7 @@
 
   function nowClock() {
     const d = new Date();
-    return (
-      String(d.getHours()).padStart(2, "0") +
-      ":" +
-      String(d.getMinutes()).padStart(2, "0")
-    );
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   }
 
   function loadSessions() {
@@ -66,11 +79,7 @@
   function upsertSession(tid, preview) {
     if (!tid) return;
     const list = loadSessions().filter((s) => s.id !== tid);
-    list.unshift({
-      id: tid,
-      preview: (preview || "").slice(0, 80),
-      updatedAt: Date.now(),
-    });
+    list.unshift({ id: tid, preview: (preview || "").slice(0, 80), updatedAt: Date.now() });
     saveSessions(list);
     renderSessions();
   }
@@ -79,8 +88,7 @@
     const list = loadSessions();
     el.sessionList.innerHTML = "";
     if (!list.length) {
-      el.sessionList.innerHTML =
-        '<div class="sess-empty">暂无会话</div>';
+      el.sessionList.innerHTML = '<div class="sess-empty">暂无会话</div>';
       return;
     }
     list.forEach((s) => {
@@ -119,6 +127,12 @@
     el.timeline.scrollTop = el.timeline.scrollHeight;
   }
 
+  function termLog(line) {
+    el.termFeed.textContent += line + "\n";
+    el.termFeed.scrollTop = el.termFeed.scrollHeight;
+    el.termPanel.classList.remove("collapsed");
+  }
+
   function appendUser(text) {
     hideEmpty();
     const wrap = document.createElement("div");
@@ -133,10 +147,6 @@
     scrollBottom();
   }
 
-  /**
-   * 确保本轮助手 turn 存在：思考块 + 答复区。
-   * @returns {NonNullable<typeof turn>}
-   */
   function ensureTurn() {
     if (turn) return turn;
     hideEmpty();
@@ -159,11 +169,23 @@
     return turn;
   }
 
-  /**
-   * 向思考块追加一行小字过程（截断防刷屏）。
-   * @param {string} label
-   * @param {string} [detail]
-   */
+  function linkifyPaths(text) {
+    return esc(text).replace(
+      /([A-Za-z0-9_.\-]+\/[A-Za-z0-9_./\-]+\.[A-Za-z0-9]+)/g,
+      '<span class="path-link" data-path="$1">$1</span>'
+    );
+  }
+
+  function bindPathLinks(root) {
+    root.querySelectorAll(".path-link").forEach((node) => {
+      node.onclick = (ev) => {
+        ev.preventDefault();
+        const p = node.getAttribute("data-path");
+        if (p) openWorkspacePath(p);
+      };
+    });
+  }
+
   function appendThinkLine(label, detail) {
     const t = ensureTurn();
     if (t.steps >= THINK_LINES_CAP) return;
@@ -175,7 +197,8 @@
       const d = String(detail).replace(/\s+/g, " ").trim();
       if (d) text += " · " + d.slice(0, THINK_LINE_MAX);
     }
-    line.textContent = text;
+    line.innerHTML = linkifyPaths(text);
+    bindPathLinks(line);
     t.body.appendChild(line);
     const sum = t.think.querySelector(".think-summary");
     if (sum) sum.textContent = "思考中 · " + t.steps + " 步…";
@@ -183,17 +206,11 @@
     scrollBottom();
   }
 
-  /**
-   * 完整回答后折叠思考过程；summary 改为「已思考 · N 步」。
-   */
   function collapseThink() {
     if (!turn) return;
     const t = turn;
     const sum = t.think.querySelector(".think-summary");
-    if (sum) {
-      sum.textContent =
-        t.steps > 0 ? "已思考 · " + t.steps + " 步" : "思考过程";
-    }
+    if (sum) sum.textContent = t.steps > 0 ? "已思考 · " + t.steps + " 步" : "思考过程";
     t.think.open = false;
   }
 
@@ -233,24 +250,24 @@
     const preview =
       data.diff_text ||
       data.preview_text ||
-      (data.proposal &&
-        (data.proposal.diff_text || data.proposal.preview_text)) ||
+      (data.proposal && (data.proposal.diff_text || data.proposal.preview_text)) ||
       "";
-    const mcp =
-      data.mcp_target ||
-      (data.proposal && data.proposal.mcp_target) ||
-      "";
+    const mcp = data.mcp_target || (data.proposal && data.proposal.mcp_target) || "";
     const risk =
       data.risk ||
       (data.proposal && data.proposal.verdict && data.proposal.verdict.risk) ||
       "";
+    const pathOnly =
+      data.path || (data.proposal && data.proposal.path) || "";
     d.innerHTML =
       '<div class="hitl-title">待确认 · ' +
       esc(tool) +
+      (pathOnly
+        ? ' · <span class="path-link" data-path="' + esc(pathOnly) + '">' + esc(pathOnly) + "</span>"
+        : "") +
       "</div>" +
       '<div class="hitl-body">' +
-      "path/cmd: " +
-      esc(pathCmd) +
+      linkifyPaths("path/cmd: " + pathCmd) +
       "\n" +
       (mcp ? "mcp: " + esc(mcp) + "\n" : "") +
       (risk ? "risk: " + esc(risk) + "\n" : "") +
@@ -262,6 +279,7 @@
       '<button type="button" class="btn primary hitl-ok">批准</button>' +
       '<button type="button" class="btn secondary hitl-no">拒绝</button>' +
       "</div>";
+    bindPathLinks(d);
     const note = d.querySelector(".note");
     d.querySelector(".hitl-ok").onclick = () => {
       resumeHitl("approve", note.value || "");
@@ -270,8 +288,7 @@
     };
     d.querySelector(".hitl-no").onclick = () => {
       resumeHitl("reject", note.value || "");
-      d.querySelector(".hitl-actions").innerHTML =
-        '<span class="hitl-no-msg">已拒绝</span>';
+      d.querySelector(".hitl-actions").innerHTML = '<span class="hitl-no-msg">已拒绝</span>';
     };
     if (turn) {
       collapseThink();
@@ -279,6 +296,7 @@
     } else {
       el.timeline.appendChild(d);
     }
+    if (pathOnly) openWorkspacePath(pathOnly);
     scrollBottom();
   }
 
@@ -300,8 +318,7 @@
 
   function devLog(obj) {
     if (!el.devToggle.checked) return;
-    el.devFeed.textContent +=
-      (typeof obj === "string" ? obj : JSON.stringify(obj)) + "\n";
+    el.devFeed.textContent += (typeof obj === "string" ? obj : JSON.stringify(obj)) + "\n";
   }
 
   function nodeLabel(name) {
@@ -314,6 +331,23 @@
     return name || "步骤";
   }
 
+  function feedShellFromNode(data) {
+    const logs = [].concat(data.step_logs_tail || data.step_logs || []);
+    logs.forEach((line) => {
+      const s = String(line);
+      if (/run_shell|exit_code|stdout|stderr|write_file|list_dir/i.test(s)) {
+        termLog(s.slice(0, 2000));
+      }
+      const m = s.match(/write_file[^\s]*\s+(\S+)/i) || s.match(/path=([^\s]+)/i);
+      if (m && m[1] && m[1].indexOf("/") >= 0) {
+        // 写盘后刷新树
+      }
+    });
+    if (data.node === "tools") {
+      refreshTree();
+    }
+  }
+
   function onEvent(data) {
     devLog(data);
     const t = data.type;
@@ -322,7 +356,7 @@
 
     if (t === "start") {
       setStatus("running", "运行中");
-      appendThinkLine("开始运行", data.run_id ? "run " + data.run_id.slice(0, 8) : "");
+      appendThinkLine("开始运行", data.run_id ? "run " + String(data.run_id).slice(0, 8) : "");
       return;
     }
     if (t === "token" && (data.node === "summarize" || !data.node || data.delta)) {
@@ -337,11 +371,12 @@
         detail = [].concat(data.step_logs_tail).join(" ").slice(0, THINK_LINE_MAX);
       }
       appendThinkLine(nodeLabel(name), detail);
+      feedShellFromNode(data);
       return;
     }
     if (t === "hitl_required") {
       setStatus("hitl", "等待审批");
-      appendThinkLine("等待人工确认", data.tool || "");
+      appendThinkLine("等待人工确认", data.tool || data.path || "");
       setRunning(false);
       closeEs();
       appendHitl(data);
@@ -353,10 +388,10 @@
         const ans = data.answer || data.final_answer || "";
         const cur = turn && turn.answer.textContent.trim();
         if (!cur) setAnswerText(ans);
-        else if (ans && !cur.includes(ans.slice(0, Math.min(40, ans.length)))) {
-          setAnswerText(ans);
-        }
+        else if (ans && !cur.includes(ans.slice(0, Math.min(40, ans.length)))) setAnswerText(ans);
       }
+      feedShellFromNode(data);
+      refreshTree();
       finishTurn();
       setRunning(false);
       closeEs();
@@ -374,15 +409,15 @@
     if (t === "error") {
       setStatus("error", "错误");
       appendThinkLine("错误", data.error || data.message || "");
-      const msg = data.error || data.message || JSON.stringify(data);
+      termLog("[error] " + (data.error || data.message || ""));
       if (turn) {
         turn.answer.textContent =
           (turn.answer.textContent ? turn.answer.textContent + "\n\n" : "") +
           "错误：" +
-          msg;
+          (data.error || data.message || JSON.stringify(data));
       } else {
         ensureTurn();
-        turn.answer.textContent = "错误：" + msg;
+        turn.answer.textContent = "错误：" + (data.error || data.message || "");
       }
       finishTurn();
       setRunning(false);
@@ -392,7 +427,6 @@
     if (t === "hitl_resumed") {
       setStatus("running", "审批后续跑");
       setRunning(true);
-      // 续跑新开一轮思考（旧 turn 已在 HITL 时折叠）
       turn = null;
       appendThinkLine("审批后续跑", data.decision || "");
     }
@@ -418,11 +452,8 @@
       if (!running) return;
       setStatus("error", "连接中断");
       appendThinkLine("SSE 中断", "事件流异常结束");
-      if (turn) {
-        turn.answer.textContent =
-          turn.answer.textContent ||
-          "连接中断（模型或隧道可能不可用）";
-      }
+      termLog("[sse] connection interrupted");
+      if (turn) turn.answer.textContent = turn.answer.textContent || "连接中断";
       finishTurn();
       setRunning(false);
       closeEs();
@@ -465,6 +496,7 @@
       await fetch("/agent/cancel?" + q.toString(), { method: "GET" });
       setStatus("cancelled", "已取消");
       appendThinkLine("已请求取消", "cancel 已发送");
+      termLog("[cancel] requested");
     } catch (e) {
       setStatus("error", "取消失败");
       appendThinkLine("取消失败", String(e));
@@ -476,7 +508,7 @@
   function emptyHtml() {
     return (
       "<h1>YuManus</h1>" +
-      "<p>用自然语言让 Agent 读写工作区、跑测、调用 MCP。Enter 发送，Shift+Enter 换行。</p>" +
+      "<p>对话在左、工作区在右。Enter 发送，Shift+Enter 换行。HITL 中的 path 可点开编辑器。</p>" +
       '<div class="examples">' +
       '<button type="button" class="ex" data-msg="请用 list_dir 看工作区根目录，然后 terminate，outcome=success。">摸一下目录</button>' +
       '<button type="button" class="ex" data-msg="写 outputs/hello.txt 内容为 hello，然后 terminate 成功结束。">写个小文件</button>' +
@@ -519,12 +551,196 @@
     });
   }
 
+  /* —— IDE：树 / 编辑器 —— */
+
+  function initMonaco() {
+    if (typeof require === "undefined") {
+      useFallbackEditor = true;
+      el.monacoHost.hidden = true;
+      el.editorFallback.hidden = false;
+      return;
+    }
+    try {
+      require.config({
+        paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs" },
+      });
+      require(["vs/editor/editor.main"], function () {
+        monacoReady = true;
+        monacoEditor = window.monaco.editor.create(el.monacoHost, {
+          value: "",
+          language: "plaintext",
+          theme: "vs-dark",
+          automaticLayout: true,
+          minimap: { enabled: false },
+          fontSize: 13,
+          readOnly: false,
+        });
+        monacoEditor.onDidChangeModelContent(function () {
+          el.btnSaveFile.disabled = !openFilePath;
+        });
+      }, function () {
+        useFallbackEditor = true;
+        el.monacoHost.hidden = true;
+        el.editorFallback.hidden = false;
+      });
+    } catch (_) {
+      useFallbackEditor = true;
+      el.monacoHost.hidden = true;
+      el.editorFallback.hidden = false;
+    }
+  }
+
+  function guessLang(path) {
+    const p = (path || "").toLowerCase();
+    if (p.endsWith(".py")) return "python";
+    if (p.endsWith(".js")) return "javascript";
+    if (p.endsWith(".ts")) return "typescript";
+    if (p.endsWith(".json")) return "json";
+    if (p.endsWith(".md")) return "markdown";
+    if (p.endsWith(".html")) return "html";
+    if (p.endsWith(".css")) return "css";
+    return "plaintext";
+  }
+
+  function setEditorContent(text, path) {
+    if (useFallbackEditor || !monacoEditor) {
+      el.editorFallback.hidden = false;
+      el.monacoHost.hidden = true;
+      el.editorFallback.value = text;
+    } else {
+      el.editorFallback.hidden = true;
+      el.monacoHost.hidden = false;
+      const model = monacoEditor.getModel();
+      monacoEditor.setValue(text);
+      if (window.monaco && model) {
+        window.monaco.editor.setModelLanguage(model, guessLang(path));
+      }
+    }
+  }
+
+  function getEditorContent() {
+    if (useFallbackEditor || !monacoEditor) return el.editorFallback.value;
+    return monacoEditor.getValue();
+  }
+
+  async function refreshTree(path) {
+    const p = path == null ? treePath : path;
+    treePath = p || ".";
+    el.fileTree.innerHTML = '<div class="tree-empty">加载中…</div>';
+    try {
+      const r = await fetch("/workspace/tree?path=" + encodeURIComponent(treePath));
+      const data = await r.json();
+      if (!r.ok) {
+        el.fileTree.innerHTML =
+          '<div class="tree-empty">错误：' + esc(data.detail || r.status) + "</div>";
+        return;
+      }
+      el.fileTree.innerHTML = "";
+      if (treePath !== ".") {
+        const up = document.createElement("button");
+        up.type = "button";
+        up.className = "tree-item";
+        up.innerHTML = '<span class="ico">‥</span><span>..</span>';
+        up.onclick = () => {
+          const parts = treePath.split("/").filter(Boolean);
+          parts.pop();
+          refreshTree(parts.length ? parts.join("/") : ".");
+        };
+        el.fileTree.appendChild(up);
+      }
+      (data.entries || []).forEach((e) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "tree-item" + (e.path === openFilePath ? " active" : "");
+        b.innerHTML =
+          '<span class="ico">' +
+          (e.kind === "dir" ? "[D]" : "[F]") +
+          "</span><span>" +
+          esc(e.name) +
+          "</span>";
+        b.onclick = () => {
+          if (e.kind === "dir") refreshTree(e.path);
+          else openWorkspacePath(e.path);
+        };
+        el.fileTree.appendChild(b);
+      });
+      if (!(data.entries || []).length) {
+        el.fileTree.innerHTML += '<div class="tree-empty">（空目录）</div>';
+      }
+    } catch (err) {
+      el.fileTree.innerHTML = '<div class="tree-empty">' + esc(String(err)) + "</div>";
+    }
+  }
+
+  /**
+   * 打开工作区文件到 Monaco / 降级编辑器（HITL path 联动入口）。
+   * @param {string} path
+   */
+  async function openWorkspacePath(path) {
+    if (!path) return;
+    el.app.classList.remove("ide-collapsed");
+    localStorage.setItem(IDE_KEY, "1");
+    try {
+      const r = await fetch("/workspace/file?path=" + encodeURIComponent(path));
+      const data = await r.json();
+      if (!r.ok) {
+        termLog("[workspace] open fail: " + (data.detail || r.status));
+        return;
+      }
+      openFilePath = data.path || path;
+      el.editorPath.textContent = openFilePath;
+      setEditorContent(data.content || "", openFilePath);
+      el.btnSaveFile.disabled = false;
+      refreshTree(treePath);
+      termLog("[workspace] opened " + openFilePath);
+    } catch (err) {
+      termLog("[workspace] " + String(err));
+    }
+  }
+
+  async function saveOpenFile() {
+    if (!openFilePath) return;
+    const content = getEditorContent();
+    try {
+      const r = await fetch("/workspace/file", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: openFilePath, content: content }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        termLog("[workspace] save fail: " + (data.detail || r.status));
+        return;
+      }
+      termLog("[workspace] saved " + openFilePath);
+      refreshTree(treePath);
+    } catch (err) {
+      termLog("[workspace] " + String(err));
+    }
+  }
+
+  function toggleIde() {
+    const collapsed = el.app.classList.toggle("ide-collapsed");
+    localStorage.setItem(IDE_KEY, collapsed ? "0" : "1");
+  }
+
+  // bindings
   el.btnSend.onclick = () => sendMessage();
   el.btnStop.onclick = () => stopRun();
   el.btnNew.onclick = () => newChat();
   el.devToggle.onchange = () => {
     el.devDrawer.hidden = !el.devToggle.checked;
   };
+  el.btnTreeRefresh.onclick = () => refreshTree();
+  el.btnSaveFile.onclick = () => saveOpenFile();
+  el.btnToggleIde.onclick = () => toggleIde();
+  el.btnTermToggle.onclick = () => el.termPanel.classList.toggle("collapsed");
+  el.btnTermClear.onclick = () => {
+    el.termFeed.textContent = "";
+  };
+  el.editorFallback.addEventListener("input", () => {
+    el.btnSaveFile.disabled = !openFilePath;
+  });
   el.input.addEventListener("keydown", (ev) => {
     if (ev.key !== "Enter") return;
     if (ev.shiftKey) return;
@@ -532,11 +748,15 @@
     sendMessage();
   });
 
+  // expose for tests / console
+  window.openWorkspacePath = openWorkspacePath;
+
   bindExamples();
   setThread(currentThread);
   renderSessions();
-  if (currentThread) {
-    setStatus("idle", "续聊就绪");
-    el.tidLabel.textContent = currentThread;
-  }
+  if (currentThread) setStatus("idle", "续聊就绪");
+  if (localStorage.getItem(IDE_KEY) === "0") el.app.classList.add("ide-collapsed");
+  initMonaco();
+  refreshTree(".");
+  termLog("[ready] FE-CHAT-B workspace panel");
 })();
