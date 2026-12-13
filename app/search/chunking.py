@@ -2,7 +2,8 @@
 
 - CE-6：``chunk_corpus`` 只扫 ``artifacts/corpus``（旧行为保留）
 - IDX-WS S2：``chunk_workspace`` 按 S1 的 ignore / glob / 大小上限扫工作区
-- CHUNK-AST（结构切块）见 ``app.search.chunk_ast``；本模块默认仍为行窗
+- CHUNK-AST / CHUNK-ROUTE：结构切与后缀分流见 ``chunk_ast`` / ``chunk_route``；
+  ``SEARCH_CHUNK_MODE=line|ast|auto``（默认 line）
 """
 
 from __future__ import annotations
@@ -90,9 +91,13 @@ def split_line_windows(
 
 
 def normalize_chunk_mode(mode: str | None) -> str:
-    """将切块模式规范为 ``line`` 或 ``ast``；非法值回退 ``line``。"""
-    m = (mode or "line").strip().lower()
-    return m if m in ("line", "ast") else "line"
+    """将切块模式规范为 ``line|ast|auto``；非法值回退 ``line``。
+
+    实现委托 ``chunk_route.normalize_search_chunk_mode``（CHUNK-ROUTE）。
+    """
+    from app.search.chunk_route import normalize_search_chunk_mode
+
+    return normalize_search_chunk_mode(mode)
 
 
 def chunk_file(
@@ -105,8 +110,8 @@ def chunk_file(
 ) -> list[TextChunk]:
     """读取单个文本文件并切块；二进制或无法读取则返回空列表。
 
-    ``mode``：``line``（默认）固定行窗；``ast`` 且后缀为 ``.py`` 时走
-    ``chunk_python_ast``（解析失败回退行窗）。``mode=None`` 时读
+    ``mode``：``line`` 全员行窗；``ast`` 仅 ``.py`` 走 AST；``auto`` 按后缀路由
+    （``.py``→AST，``.md``/``.mdx``→标题切，其它行窗）。``mode=None`` 时读
     ``Settings.search_chunk_mode``。
     """
     try:
@@ -124,22 +129,14 @@ def chunk_file(
     resolved_mode = mode
     if resolved_mode is None:
         resolved_mode = get_settings().search_chunk_mode
-    use_ast = normalize_chunk_mode(resolved_mode) == "ast" and rel.lower().endswith(".py")
-    if use_ast:
-        # 延迟导入，避免与 chunk_ast → chunking 的循环依赖
-        from app.search.chunk_ast import chunk_python_ast
 
-        return chunk_python_ast(
-            text,
-            path=rel,
-            fallback_window=window,
-            fallback_overlap=overlap,
-        )
+    # 延迟导入：chunk_route → chunking，避免循环
+    from app.search.chunk_route import chunk_text_by_strategy
 
-    lines = text.splitlines()
-    return split_line_windows(
-        lines,
+    return chunk_text_by_strategy(
+        text,
         path=rel,
+        mode=resolved_mode,
         window=window,
         overlap=overlap,
     )

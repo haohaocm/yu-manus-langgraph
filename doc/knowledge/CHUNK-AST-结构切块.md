@@ -50,6 +50,7 @@ CHUNK-AST 在 **Python（MVP）** 上按 **顶层函数 / 类** 等语法单元�
 | **IDX-WS** | 全仓可扫可建；不规定切法 |
 | **TOK-1** | 对话进模 token 上限；**不是**文件切块（CHUNK-AST 收口后再开） |
 | **VEC-DB** | 外置向量库产品；本步不换 |
+| **CHUNK-ROUTE** | 按后缀选策略（line/ast/auto）；见 [CHUNK-ROUTE-切块分流.md](CHUNK-ROUTE-切块分流.md) |
 
 ## 6. 验收自测（不依赖 bge）
 

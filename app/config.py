@@ -122,7 +122,7 @@ class Settings(BaseSettings):
     search_index_dir: str = "artifacts/search_index"
     search_chunk_lines: int = 40  # 行窗长度
     search_chunk_overlap: int = 10  # 相邻块重叠行数
-    # CHUNK-AST：line=固定行窗（默认）；ast=.py 按顶层函数/类切，其它后缀仍行窗
+    # CHUNK-ROUTE：line=全员行窗（默认）；ast=仅.py AST；auto=按后缀路由（py/md/…）
     search_chunk_mode: str = "line"
     # 目录黑名单（逗号分隔；路径任一层同名即跳过，如 .venv）
     search_ignore_dirs: str = (

@@ -2,6 +2,22 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.10 — 2026-12-13
+
+检索结构切块与类型分流；进模 token 硬帽；IDE 一键 shell；写项目自测收口。
+
+### 新增 / 强化
+
+- **CHUNK-AST / CHUNK-ROUTE**：`chunk_python_ast`；`SEARCH_CHUNK_MODE=line|ast|auto`；Markdown H1～H3 切块
+- **TOK-1 / TOK-1-SUM**：`token_budget`；reason + summarize 进模裁剪（默认预算 0）
+- **FE-CHAT-B4b**：`POST /workspace/shell` + 对话壳底栏
+- **自测 / 文档**：RealWorld、Agent-RW、烟测 records；完成情况 v1.12.10；明日安排 12-14
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.10.md`](doc/development/平台完成情况-v1.12.10.md)
+- 明日菜单：[`doc/development/plans/2026-12-14-今日工作安排.md`](doc/development/plans/2026-12-14-今日工作安排.md)
+
 ## 1.12.9 — 2026-12-09
 
 对话壳成为主入口（DSH 布局）；工作根 shell 信任；算法/MCP dogfood 文档收口。

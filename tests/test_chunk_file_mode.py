@@ -13,9 +13,10 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "chunk_ast" / "large_st
 
 
 def test_normalize_chunk_mode() -> None:
-    """非法 mode 回退 line。"""
+    """非法 mode 回退 line；接受 auto。"""
     assert normalize_chunk_mode("line") == "line"
     assert normalize_chunk_mode("AST") == "ast"
+    assert normalize_chunk_mode("auto") == "auto"
     assert normalize_chunk_mode("weird") == "line"
     assert normalize_chunk_mode(None) == "line"
 
@@ -64,3 +65,15 @@ def test_chunk_workspace_honors_search_chunk_mode(tmp_path: Path) -> None:
     chunks = chunk_workspace(settings=settings, workspace=tmp_path, enforce_budget=False)
     assert any("alpha" in c.chunk_id or "def alpha" in c.text for c in chunks)
     assert any("beta" in c.chunk_id or "def beta" in c.text for c in chunks)
+
+
+def test_chunk_file_mode_auto_routes_py_and_md() -> None:
+    """mode=auto：.py 走 AST，.md 走标题切。"""
+    md = Path(__file__).resolve().parent / "fixtures" / "chunk_route" / "sample.md"
+    py_chunks = chunk_file(
+        FIXTURE, rel_path="large_structured.py", window=40, overlap=10, mode="auto"
+    )
+    md_chunks = chunk_file(md, rel_path="sample.md", window=40, overlap=10, mode="auto")
+    assert any("CHUNKAST_MARKER_001 begin" in c.text for c in py_chunks)
+    assert any("md-h" in c.chunk_id for c in md_chunks)
+    assert any("CHUNKROUTE_MD_ALPHA begin" in c.text for c in md_chunks)

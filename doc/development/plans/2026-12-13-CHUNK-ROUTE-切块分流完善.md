@@ -1,6 +1,6 @@
 # CHUNK-ROUTE：按类型分流切块（2026-12-13）
 
-> **状态：** 计划已细化；**等确认后按 CR-x 切片编码**（口令如「做 CR-0」）。  
+> **状态：** **CR-0～CR-3 ✅ 收口**。  
 > **承接：** [CHUNK-AST](2026-12-13-CHUNK-AST-结构切块.md)（Python AST MVP + `SEARCH_CHUNK_MODE=line|ast`）。  
 > **后置：** VEC-DB（换外置向量库）不在本主题。
 
@@ -115,14 +115,11 @@
 
 ## 6. 验收清单
 
-- [ ] CR-0：类型表与 mode 兼容口径确认  
-- [ ] CR-1：分流器单测绿  
-- [ ] CR-2：Markdown 策略 + 夹具绿  
-- [ ] CR-3：接入 `chunk_file`；默认 line 不回归；知识页收口  
+- [x] CR-0：类型表与 mode 兼容口径确认（知识页 + `chunk_route.py` 常量）  
+- [x] CR-1：分流器单测绿（`resolve_chunk_strategy`）  
+- [x] CR-2：Markdown 策略 + 夹具绿  
+- [x] CR-3：接入 `chunk_file`；默认 line；知识页收口  
 
-## 7. 等待确认
+## 7. 收口
 
-环境已停。请确认本计划后，按切片口令推进（一次一步），例如：
-
-- **「同意计划，做 CR-0」**  
-- 或 **「T0 默认全同意」类：同意配置口径表后做 CR-0**
+CHUNK-ROUTE 主线完成。默认仍 `SEARCH_CHUNK_MODE=line`；要用分流设 `auto` 并重建索引。
