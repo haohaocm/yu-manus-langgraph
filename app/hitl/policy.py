@@ -141,11 +141,11 @@ def _shell_command_text(args: Mapping[str, Any] | None) -> str:
     return ""
 
 
-def _match_shell_blacklist(command: str) -> str | None:
+def match_shell_blacklist(command: str) -> str | None:
     """
     若命令命中黑名单，返回命中说明；否则 None。
 
-    学习点：硬拒绝放在「人审批」之前——有些命令不应出现在「点一下就执行」的选项里。
+    供 HITL 策略与 ``POST /workspace/shell`` 共用，避免人点命令绕过硬拒。
     """
     if not command:
         return None
@@ -157,6 +157,11 @@ def _match_shell_blacklist(command: str) -> str | None:
         if pat.search(command):
             return f"shell blacklist hit: pattern {pat.pattern!r}"
     return None
+
+
+def _match_shell_blacklist(command: str) -> str | None:
+    """内部别名：与 ``match_shell_blacklist`` 相同。"""
+    return match_shell_blacklist(command)
 
 
 # 动态/MCP：名称或说明书像只读 → 可 allow_auto（D0-B）

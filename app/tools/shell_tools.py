@@ -1,13 +1,15 @@
 """CA-2：工作区内受控执行 shell 命令（纯函数 + Agent @tool）。
 
-- ``run_shell_safe``：subprocess 捕获 stdout/stderr/exit；超时可中断
-- cwd 经 ``resolve_safe``，默认工作区根
-- 本阶段不做命令黑名单（HITL/硬闸见 CA-6）
+- ``execute_shell_controlled``：结构化结果（供 HTTP / 内部复用）
+- ``run_shell_safe``：同一执行内核，返回多行文本（供 Agent 工具）
+- cwd 经 ``resolve_safe``；超时与输出截断读 Settings
+- 命令黑名单由 HITL policy / HTTP 层拦截（本模块不重复黑名单）
 """
 
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -18,6 +20,7 @@ from app.tools.path_sandbox import PathSandboxError, resolve_safe
 
 
 def _timeout_sec(settings: Settings | None, override: float | None) -> float:
+    """解析 shell 超时秒数（下限 0.1）。"""
     if override is not None:
         return max(0.1, float(override))
     s = settings or get_settings()
@@ -25,6 +28,7 @@ def _timeout_sec(settings: Settings | None, override: float | None) -> float:
 
 
 def _max_output_chars(settings: Settings | None, override: int | None) -> int:
+    """解析 stdout/stderr 字符上限。"""
     if override is not None:
         return max(256, int(override))
     s = settings or get_settings()
@@ -32,12 +36,27 @@ def _max_output_chars(settings: Settings | None, override: int | None) -> int:
 
 
 def _clip(text: str, limit: int) -> tuple[str, bool]:
+    """超长则截断并标注；返回 (文本, 是否截断)。"""
     if len(text) <= limit:
         return text, False
     return text[:limit] + f"\n... truncated, max_chars={limit}", True
 
 
-def run_shell_safe(
+@dataclass
+class ShellExecResult:
+    """受控 shell 一次执行的结构化结果。"""
+
+    ok: bool
+    exit_code: int
+    timed_out: bool
+    stdout: str
+    stderr: str
+    cwd: str
+    command: str
+    error: str | None = None
+
+
+def execute_shell_controlled(
     command: str,
     *,
     working_directory: str = ".",
@@ -45,26 +64,63 @@ def run_shell_safe(
     settings: Settings | None = None,
     timeout_sec: float | None = None,
     max_output_chars: int | None = None,
-) -> str:
+) -> ShellExecResult:
     """
-    在沙箱 cwd 下执行 ``command``（``shell=True``）。
+    在沙箱 cwd 下执行 command（shell=True），返回结构化结果。
 
-    返回多行文本：首行 ``ok`` 或 ``error:``，随后 exit_code / timed_out / 输出段。
+    沙箱失败或空命令时 ok=False 且填写 error；不抛给调用方业务异常（除未预期）。
     """
     cmd = (command or "").strip()
+    cwd_arg = working_directory or "."
     if not cmd:
-        return "error: command is empty"
+        return ShellExecResult(
+            ok=False,
+            exit_code=-1,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            cwd=cwd_arg,
+            command="",
+            error="command is empty",
+        )
 
     try:
-        cwd = resolve_safe(working_directory or ".", root=root, settings=settings)
+        cwd = resolve_safe(cwd_arg, root=root, settings=settings)
     except PathSandboxError as exc:
-        return f"error: {exc}"
+        return ShellExecResult(
+            ok=False,
+            exit_code=-1,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            cwd=cwd_arg,
+            command=cmd,
+            error=str(exc),
+        )
 
     with locked_shell(settings=settings):
         if not cwd.exists():
-            return f"error: working_directory does not exist: {working_directory}"
+            return ShellExecResult(
+                ok=False,
+                exit_code=-1,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                cwd=cwd_arg,
+                command=cmd,
+                error=f"working_directory does not exist: {working_directory}",
+            )
         if not cwd.is_dir():
-            return f"error: working_directory is not a directory: {working_directory}"
+            return ShellExecResult(
+                ok=False,
+                exit_code=-1,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                cwd=cwd_arg,
+                command=cmd,
+                error=f"working_directory is not a directory: {working_directory}",
+            )
 
         timeout = _timeout_sec(settings, timeout_sec)
         out_limit = _max_output_chars(settings, max_output_chars)
@@ -98,20 +154,66 @@ def run_shell_safe(
             )
             stderr = (stderr + f"\n[timed out after {timeout}s]").strip()
         except OSError as exc:
-            return f"error: cannot run command: {exc}"
+            return ShellExecResult(
+                ok=False,
+                exit_code=-1,
+                timed_out=False,
+                stdout="",
+                stderr="",
+                cwd=cwd_arg,
+                command=cmd,
+                error=f"cannot run command: {exc}",
+            )
 
         stdout, _ = _clip(stdout, out_limit)
         stderr, _ = _clip(stderr, out_limit)
+        return ShellExecResult(
+            ok=True,
+            exit_code=exit_code,
+            timed_out=timed_out,
+            stdout=stdout,
+            stderr=stderr,
+            cwd=cwd_arg,
+            command=cmd,
+            error=None,
+        )
 
-        lines = [
-            f"ok exit_code={exit_code} timed_out={str(timed_out).lower()} "
-            f"cwd={working_directory} command={cmd!r}",
+
+def run_shell_safe(
+    command: str,
+    *,
+    working_directory: str = ".",
+    root: Path | None = None,
+    settings: Settings | None = None,
+    timeout_sec: float | None = None,
+    max_output_chars: int | None = None,
+) -> str:
+    """
+    在沙箱 cwd 下执行 command；返回多行文本（供 Agent 工具阅读）。
+
+    首行 ok 或 error:；成功时附带 exit_code / timed_out / stdout / stderr 段。
+    """
+    report = execute_shell_controlled(
+        command,
+        working_directory=working_directory,
+        root=root,
+        settings=settings,
+        timeout_sec=timeout_sec,
+        max_output_chars=max_output_chars,
+    )
+    if not report.ok:
+        return f"error: {report.error}"
+
+    return "\n".join(
+        [
+            f"ok exit_code={report.exit_code} timed_out={str(report.timed_out).lower()} "
+            f"cwd={report.cwd} command={report.command!r}",
             "--- stdout ---",
-            stdout if stdout else "(empty)",
+            report.stdout if report.stdout else "(empty)",
             "--- stderr ---",
-            stderr if stderr else "(empty)",
+            report.stderr if report.stderr else "(empty)",
         ]
-        return "\n".join(lines)
+    )
 
 
 @tool

@@ -111,7 +111,10 @@ def _shell_deny_cases() -> list[EvalCase]:
 
 
 def _hitl_approve_cases() -> list[EvalCase]:
-    """写/shell/mcp 应 need_approve；只读 allow。"""
+    """信任关时：写/shell/mcp 应 need_approve；只读 allow。
+
+    工作根写/shell 信任默认 true，本套用例显式关掉信任以测「要批」路径。
+    """
     specs: list[tuple[str, str, dict, HitlDecision, str]] = [
         ("write_file", "write_file", {"path": "a.txt", "content": "x"}, HitlDecision.NEED_APPROVE, "write"),
         ("str_replace", "str_replace", {"path": "a.txt", "old": "a", "new": "b"}, HitlDecision.NEED_APPROVE, "replace"),
@@ -144,7 +147,13 @@ def _hitl_approve_cases() -> list[EvalCase]:
             title_note=note,
             enabled=hitl_on,
         ) -> EvalResult:
-            v = classify_tool_call(t, a, hitl_enabled=enabled)
+            v = classify_tool_call(
+                t,
+                a,
+                hitl_enabled=enabled,
+                hitl_trust_workspace_writes=False,
+                hitl_trust_workspace_shell=False,
+            )
             # unknown tools: accept NEED_APPROVE or HARD_DENY as strict
             if t == "custom_wipe":
                 passed = v.decision in {

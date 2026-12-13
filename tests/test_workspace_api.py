@@ -55,3 +55,37 @@ def test_workspace_file_read_write_and_escape() -> None:
         json={"path": "../outside.txt", "content": "nope"},
     )
     assert put_esc.status_code == 403
+
+
+def test_workspace_shell_ok_escape_and_blacklist() -> None:
+    """POST /workspace/shell：根内可跑；cwd 出逃与黑名单 403。"""
+    client = TestClient(app)
+    root = get_workspace_root()
+    root.mkdir(parents=True, exist_ok=True)
+
+    # Windows / Unix 均可用的短命令
+    ok = client.post(
+        "/workspace/shell",
+        json={"command": "python -c \"print('b4b-shell-ok')\"", "working_directory": "."},
+    )
+    assert ok.status_code == 200, ok.text
+    data = ok.json()
+    assert data["ok"] is True
+    assert data["exit_code"] == 0
+    assert data["timed_out"] is False
+    assert "b4b-shell-ok" in (data.get("stdout") or "")
+    assert data["cwd"] == "."
+    assert "python" in data["command"]
+
+    esc = client.post(
+        "/workspace/shell",
+        json={"command": "python -c \"print(1)\"", "working_directory": "../"},
+    )
+    assert esc.status_code == 403
+
+    bad = client.post(
+        "/workspace/shell",
+        json={"command": "rm -rf /tmp/x", "working_directory": "."},
+    )
+    assert bad.status_code == 403
+    assert "blacklist" in (bad.json().get("detail") or "").lower()

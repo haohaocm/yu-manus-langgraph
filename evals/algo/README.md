@@ -26,7 +26,17 @@ r = judge_file("artifacts/agent_workspace/outputs/trap.py", "trapping_rain_water
 assert r.passed, r.summary()
 ```
 
-**本切片未跑真模型 dogfood**；联调时应：Agent 写文件 → `judge_file` 对照 catalog → 再认定成功。
+联调 / 狗食：Agent 写文件 → `judge_file` 对照 catalog → 再认定成功。正式脚本：
+
+```powershell
+# 离线：参考解验判题链路（不启 Agent）
+.\.venv\Scripts\python.exe scripts\dogfood_judge.py --dry-ref
+
+# 真跑（需 ensure_env + :8200）：默认 4 题；可 --cases climbing_stairs,trapping_rain_water
+.\.venv\Scripts\python.exe scripts\dogfood_judge.py --cases climbing_stairs,trapping_rain_water
+```
+
+结果默认写 `artifacts/dogfood_judge_result.json`。
 
 ## 规模
 

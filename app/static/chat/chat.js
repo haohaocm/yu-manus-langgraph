@@ -1,6 +1,6 @@
 /**
  * FE-CHAT-B：DSH 对话壳 + 工作区文件树 / Monaco / 命令输出。
- * API：/agent/stream、hitl/resume、cancel；/workspace/tree|file。
+ * API：/agent/stream、hitl/resume、cancel；/workspace/tree|file|shell。
  */
 (function () {
   "use strict";
@@ -37,6 +37,9 @@
     termFeed: document.getElementById("termFeed"),
     btnTermToggle: document.getElementById("btnTermToggle"),
     btnTermClear: document.getElementById("btnTermClear"),
+    termCwd: document.getElementById("termCwd"),
+    termCmd: document.getElementById("termCmd"),
+    btnTermRun: document.getElementById("btnTermRun"),
   };
 
   let es = null;
@@ -131,6 +134,53 @@
     el.termFeed.textContent += line + "\n";
     el.termFeed.scrollTop = el.termFeed.scrollHeight;
     el.termPanel.classList.remove("collapsed");
+  }
+
+  /**
+   * 人点受控 shell：POST /workspace/shell，结果写入命令输出面板（不经 Agent）。
+   */
+  async function runWorkspaceShell() {
+    const command = (el.termCmd.value || "").trim();
+    const working_directory = (el.termCwd.value || ".").trim() || ".";
+    if (!command) {
+      termLog("[shell] empty command");
+      return;
+    }
+    el.btnTermRun.disabled = true;
+    termLog("$ (" + working_directory + ") " + command);
+    try {
+      const r = await fetch("/workspace/shell", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: command, working_directory: working_directory }),
+      });
+      let data = {};
+      try {
+        data = await r.json();
+      } catch (_) {
+        data = {};
+      }
+      if (!r.ok) {
+        const detail = data.detail || data.error || r.statusText || String(r.status);
+        termLog("[shell] fail " + r.status + ": " + detail);
+        return;
+      }
+      termLog(
+        "[shell] exit_code=" +
+          data.exit_code +
+          " timed_out=" +
+          data.timed_out +
+          " cwd=" +
+          (data.cwd || working_directory)
+      );
+      if (data.stdout) termLog("--- stdout ---\n" + String(data.stdout).slice(0, 8000));
+      if (data.stderr) termLog("--- stderr ---\n" + String(data.stderr).slice(0, 4000));
+      if (!data.stdout && !data.stderr) termLog("(no output)");
+    } catch (err) {
+      termLog("[shell] " + String(err));
+    } finally {
+      el.btnTermRun.disabled = false;
+    }
   }
 
   function appendUser(text) {
@@ -738,6 +788,12 @@
   el.btnTermClear.onclick = () => {
     el.termFeed.textContent = "";
   };
+  el.btnTermRun.onclick = () => runWorkspaceShell();
+  el.termCmd.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    runWorkspaceShell();
+  });
   el.editorFallback.addEventListener("input", () => {
     el.btnSaveFile.disabled = !openFilePath;
   });

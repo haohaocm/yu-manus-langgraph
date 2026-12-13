@@ -22,6 +22,8 @@ def test_chat_shell_html_markers():
     assert 'id="fileTree"' in html
     assert 'id="monacoHost"' in html
     assert 'id="termPanel"' in html
+    assert 'id="termCmd"' in html
+    assert 'id="btnTermRun"' in html
     assert 'id="btnSend"' in html
     assert 'id="btnStop"' in html
     assert "/static/chat/chat.css" in html
@@ -38,6 +40,8 @@ def test_chat_js_wires_apis_and_ide():
     assert "/agent/cancel" in js
     assert "/workspace/tree" in js
     assert "/workspace/file" in js
+    assert "/workspace/shell" in js
+    assert "runWorkspaceShell" in js
     assert "appendHitl" in js
     assert "collapseThink" in js
     assert "openWorkspacePath" in js
@@ -57,6 +61,8 @@ def test_chat_css_ide_layout():
     assert "#ide" in css
     assert "file-tree" in css
     assert "term-panel" in css
+    assert "term-run" in css
+    assert "term-cmd" in css
 
 
 def test_chat_static_files_served():

@@ -2,6 +2,7 @@
 
 - CE-6：``chunk_corpus`` 只扫 ``artifacts/corpus``（旧行为保留）
 - IDX-WS S2：``chunk_workspace`` 按 S1 的 ignore / glob / 大小上限扫工作区
+- CHUNK-AST（结构切块）见 ``app.search.chunk_ast``；本模块默认仍为行窗
 """
 
 from __future__ import annotations
@@ -88,14 +89,26 @@ def split_line_windows(
     return chunks
 
 
+def normalize_chunk_mode(mode: str | None) -> str:
+    """将切块模式规范为 ``line`` 或 ``ast``；非法值回退 ``line``。"""
+    m = (mode or "line").strip().lower()
+    return m if m in ("line", "ast") else "line"
+
+
 def chunk_file(
     file_path: Path,
     *,
     rel_path: str,
     window: int = 40,
     overlap: int = 10,
+    mode: str | None = None,
 ) -> list[TextChunk]:
-    """读取单个文本文件并切块；二进制或无法读取则返回空列表。"""
+    """读取单个文本文件并切块；二进制或无法读取则返回空列表。
+
+    ``mode``：``line``（默认）固定行窗；``ast`` 且后缀为 ``.py`` 时走
+    ``chunk_python_ast``（解析失败回退行窗）。``mode=None`` 时读
+    ``Settings.search_chunk_mode``。
+    """
     try:
         raw = file_path.read_bytes()
     except OSError:
@@ -106,10 +119,27 @@ def chunk_file(
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         text = raw.decode("utf-8", errors="replace")
+
+    rel = rel_path.replace("\\", "/")
+    resolved_mode = mode
+    if resolved_mode is None:
+        resolved_mode = get_settings().search_chunk_mode
+    use_ast = normalize_chunk_mode(resolved_mode) == "ast" and rel.lower().endswith(".py")
+    if use_ast:
+        # 延迟导入，避免与 chunk_ast → chunking 的循环依赖
+        from app.search.chunk_ast import chunk_python_ast
+
+        return chunk_python_ast(
+            text,
+            path=rel,
+            fallback_window=window,
+            fallback_overlap=overlap,
+        )
+
     lines = text.splitlines()
     return split_line_windows(
         lines,
-        path=rel_path.replace("\\", "/"),
+        path=rel,
         window=window,
         overlap=overlap,
     )
@@ -161,11 +191,12 @@ def chunk_corpus(
 
     win = int(window if window is not None else s.search_chunk_lines)
     ov = int(overlap if overlap is not None else s.search_chunk_overlap)
+    mode = normalize_chunk_mode(s.search_chunk_mode)
 
     out: list[TextChunk] = []
     for fp in iter_corpus_files(corpus_path):
         rel = fp.resolve().relative_to(base).as_posix()
-        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov))
+        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode))
     return out
 
 
@@ -227,6 +258,7 @@ def chunk_workspace(
 
     win = int(window if window is not None else s.search_chunk_lines)
     ov = int(overlap if overlap is not None else s.search_chunk_overlap)
+    mode = normalize_chunk_mode(s.search_chunk_mode)
 
     out: list[TextChunk] = []
     for fp in iter_scoped_files(base, settings=s):
@@ -235,7 +267,7 @@ def chunk_workspace(
         except ValueError as exc:
             # 理论上不应发生；防御性跳过逃逸路径
             raise PathSandboxError(f"file escapes workspace: {fp}") from exc
-        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov))
+        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode))
 
     if enforce_budget:
         ensure_chunk_budget(len(out), s)
@@ -277,6 +309,7 @@ def chunk_sources(
 # 再导出，方便测试引用
 __all__ = [
     "TextChunk",
+    "normalize_chunk_mode",
     "split_line_windows",
     "chunk_file",
     "iter_corpus_files",

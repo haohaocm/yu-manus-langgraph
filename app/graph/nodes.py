@@ -15,6 +15,7 @@ from app.context.credibility import apply_cred_to_tool_messages, format_cred_usa
 from app.context.dump import dump_projected_messages
 from app.context.memories import SessionMemory
 from app.context.project import build_model_context
+from app.context.token_budget import trim_messages_to_budget
 from app.evaluation.tool_failure_feedback import (
     build_tool_failure_records,
     format_tool_failed_block,
@@ -236,6 +237,18 @@ def make_reason_node(model: BaseChatModel, tools: list):
             *ctx.messages,
             HumanMessage(content=next_prompt),
         ]
+        # TOK-1：进模硬上限（budget<=0 关闭）；只裁本轮副本
+        trim = trim_messages_to_budget(
+            invoke_messages,
+            int(settings.context_token_budget),
+            chars_per_token=float(settings.context_chars_per_token),
+        )
+        invoke_messages = list(trim.messages)
+        if trim.trimmed:
+            logs.append(
+                f"step{step} : context_trimmed "
+                f"~{trim.tokens_before}->{trim.tokens_after}/{trim.budget}"
+            )
         if bool(settings.context_dump_projection):
             dump_projected_messages(
                 invoke_messages,
@@ -244,6 +257,9 @@ def make_reason_node(model: BaseChatModel, tools: list):
                     "summary_through_turn": ctx.summary_through_turn,
                     "pending_turn_count": ctx.summary_pending_turn_count,
                     "pointer_count": len(ctx.pointers),
+                    "token_budget": trim.budget,
+                    "tokens_after": trim.tokens_after,
+                    "context_trimmed": trim.trimmed,
                 },
             )
         ai: AIMessage = llm_with_tools.invoke(invoke_messages)
@@ -698,7 +714,10 @@ def make_summarize_node(model: BaseChatModel):
 
         user_question = _first_user_question(history)
         tool_digest = _tool_results_digest(history)
+        # 步骤日志也可能含大段 stdout；进模前再 trim，此处先截断防爆
         log_text = "\n".join(logs) if logs else "(no step logs)"
+        if len(log_text) > 6000:
+            log_text = log_text[:6000] + "\n…[step_logs truncated]"
 
         prompt = [
             SystemMessage(content=SUMMARIZE_PROMPT),
@@ -713,6 +732,19 @@ def make_summarize_node(model: BaseChatModel):
                 )
             ),
         ]
+        # TOK-1-SUM：总结出口同样走进模硬帽（与 reason 共用预算配置）
+        settings = get_settings()
+        trim = trim_messages_to_budget(
+            prompt,
+            int(settings.context_token_budget),
+            chars_per_token=float(settings.context_chars_per_token),
+        )
+        prompt = list(trim.messages)
+        if trim.trimmed:
+            logs.append(
+                f"summarize : context_trimmed "
+                f"~{trim.tokens_before}->{trim.tokens_after}/{trim.budget}"
+            )
         final = ""
         try:
             final = _summarize_via_stream(llm, prompt)
@@ -842,11 +874,15 @@ def _first_user_question(messages: list) -> str:
     return "(未找到用户问题)"
 
 
-def _tool_results_digest(messages: list) -> str:
+def _tool_results_digest(messages: list, *, max_chars_per_tool: int = 800) -> str:
+    """汇总 ToolMessage 供 summarize；单条过长则截断（防总结出口撑爆上下文）。"""
     lines: list[str] = []
     for msg in messages:
         if isinstance(msg, ToolMessage):
-            lines.append(f"- {msg.name}: {msg.content}")
+            body = _message_content_text(msg.content)
+            if max_chars_per_tool > 0 and len(body) > max_chars_per_tool:
+                body = body[:max_chars_per_tool] + "…[truncated]"
+            lines.append(f"- {msg.name}: {body}")
     return "\n".join(lines) if lines else "(本轮未调用工具)"
 
 

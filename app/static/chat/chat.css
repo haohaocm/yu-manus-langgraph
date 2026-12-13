@@ -185,7 +185,8 @@ body {
   border-top: 1px solid var(--border); background: #111827; color: #d1d5db;
   max-height: 28vh; display: flex; flex-direction: column;
 }
-.term-panel.collapsed .term-feed { display: none; }
+.term-panel.collapsed .term-feed,
+.term-panel.collapsed .term-run { display: none; }
 .term-panel.collapsed { max-height: none; }
 .term-head {
   display: flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.55rem;
@@ -199,6 +200,23 @@ body {
   margin: 0; padding: 0.45rem 0.65rem; overflow: auto; flex: 1;
   font-family: var(--mono); font-size: 0.72rem; white-space: pre-wrap; min-height: 4rem;
 }
+.term-run {
+  display: flex; gap: 0.35rem; align-items: center;
+  padding: 0.35rem 0.55rem 0.45rem; border-top: 1px solid #1f2937;
+  background: #0b1220;
+}
+.term-cwd {
+  width: 3.2rem; flex-shrink: 0; background: #111827; color: #e5e7eb;
+  border: 1px solid #374151; border-radius: 6px; padding: 0.25rem 0.35rem;
+  font-family: var(--mono); font-size: 0.72rem;
+}
+.term-cmd {
+  flex: 1; min-width: 0; background: #111827; color: #e5e7eb;
+  border: 1px solid #374151; border-radius: 6px; padding: 0.25rem 0.45rem;
+  font-family: var(--mono); font-size: 0.72rem;
+}
+.term-cmd:focus, .term-cwd:focus { outline: 1px solid #4b5563; }
+.term-run .btn:disabled { opacity: 0.55; cursor: wait; }
 
 #composer { padding: 0.55rem 1rem 0.9rem; background: transparent; }
 .composer-card {

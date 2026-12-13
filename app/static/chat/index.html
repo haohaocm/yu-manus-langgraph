@@ -59,6 +59,11 @@
             <button type="button" id="btnTermClear" class="btn ghost tiny">清</button>
           </div>
           <pre id="termFeed" class="term-feed"></pre>
+          <div class="term-run" aria-label="一键受控 shell">
+            <input id="termCwd" class="term-cwd" type="text" value="." title="working_directory" aria-label="工作目录" />
+            <input id="termCmd" class="term-cmd" type="text" placeholder="受控命令，如 python -c &quot;print(1)&quot;" aria-label="命令" />
+            <button type="button" id="btnTermRun" class="btn secondary tiny">运行</button>
+          </div>
         </section>
 
         <footer id="composer">

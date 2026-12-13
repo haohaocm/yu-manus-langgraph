@@ -1,7 +1,8 @@
 """
-FE-CHAT-B：工作区只读/写入 HTTP（仅 WORKSPACE_ROOT 沙箱）。
+FE-CHAT-B：工作区只读/写入/受控 shell HTTP（仅 WORKSPACE_ROOT 沙箱）。
 
-供对话壳右栏文件树与编辑器调用；与 Agent fs 工具同一 resolve_safe。
+供对话壳右栏文件树、编辑器与一键受控 shell 调用；
+与 Agent fs / run_shell 同一 resolve_safe / execute_shell_controlled。
 """
 
 from __future__ import annotations
@@ -12,9 +13,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.hitl.policy import match_shell_blacklist
 from app.tools.fs_tools import _SKIP_DIR_NAMES
 from app.tools.fs_write import write_text_safe
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+from app.tools.shell_tools import execute_shell_controlled
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -27,6 +30,16 @@ class WorkspaceFilePut(BaseModel):
 
     path: str = Field(..., min_length=1)
     content: str = Field(default="")
+
+
+class WorkspaceShellPost(BaseModel):
+    """人点运行的受控 shell 入参（不经 Agent / LLM）。"""
+
+    command: str = Field(..., min_length=1, description="要执行的命令行")
+    working_directory: str = Field(
+        default=".",
+        description="相对 WORKSPACE_ROOT 的 cwd，默认当前工作根",
+    )
 
 
 def _rel_posix(target: Path, root: Path) -> str:
@@ -126,3 +139,46 @@ def workspace_file_put(body: WorkspaceFilePut) -> dict[str, Any]:
     except PathSandboxError:
         rel = body.path
     return {"ok": True, "path": rel, "detail": result}
+
+
+@router.post("/shell")
+def workspace_shell(body: WorkspaceShellPost) -> dict[str, Any]:
+    """
+    人点一键受控 shell：不经 LLM，复用 execute_shell_controlled + 黑名单。
+
+    入参：command（必填）、working_directory（默认 ``.``）。
+    成功出参：ok / exit_code / timed_out / stdout / stderr / cwd / command。
+    黑名单或 cwd 出逃 → 403；空命令由模型校验 422；目录不存在等 → 400。
+    """
+    cmd = (body.command or "").strip()
+    if not cmd:
+        raise HTTPException(status_code=400, detail="command is empty")
+
+    denied = match_shell_blacklist(cmd)
+    if denied:
+        raise HTTPException(status_code=403, detail=denied)
+
+    cwd = (body.working_directory or ".").strip() or "."
+    # 先显式探路，把出逃统一成 403（与 tree/file 一致）
+    try:
+        resolve_safe(cwd)
+    except PathSandboxError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    report = execute_shell_controlled(cmd, working_directory=cwd)
+    if not report.ok:
+        err = report.error or "shell failed"
+        low = err.lower()
+        if "escape" in low or "sandbox" in low:
+            raise HTTPException(status_code=403, detail=err)
+        raise HTTPException(status_code=400, detail=err)
+
+    return {
+        "ok": True,
+        "exit_code": report.exit_code,
+        "timed_out": report.timed_out,
+        "stdout": report.stdout,
+        "stderr": report.stderr,
+        "cwd": report.cwd,
+        "command": report.command,
+    }

@@ -23,6 +23,8 @@
 | [HITL-DYN-本仓库落地.md](HITL-DYN-本仓库落地.md) | 动态/MCP 许可闸 |
 | [PLAN-CLF-本仓库落地.md](PLAN-CLF-本仓库落地.md) | 简单/复杂 hybrid 分流 |
 | [QUERY-REWRITE-本仓库落地.md](QUERY-REWRITE-本仓库落地.md) | 入口提问整理 |
+| [CHUNK-AST-结构切块.md](CHUNK-AST-结构切块.md) | Python 按函数/类切块（vs 行窗） |
+| [TOK-1-进模token硬上限.md](TOK-1-进模token硬上限.md) | 进模总预算裁剪（投影之后） |
 | [SUBAGENT-EXP-本仓库落地.md](SUBAGENT-EXP-本仓库落地.md) | Explore 只读探索小 Agent |
 | [INGRESS-PRE-本仓库落地.md](INGRESS-PRE-本仓库落地.md) | 图外开跑管道（门卫） |
 | [LangGraph学习笔记.md](LangGraph学习笔记.md) | LEARN-LG |

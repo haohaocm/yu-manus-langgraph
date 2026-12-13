@@ -201,7 +201,13 @@ def refresh_hybrid_for_paths(
             continue
         if not _file_in_scope(abs_path, rel_path=rel, settings=s, scan_root=scan):
             continue
-        pieces = chunk_file(abs_path, rel_path=rel, window=win, overlap=ov)
+        pieces = chunk_file(
+            abs_path,
+            rel_path=rel,
+            window=win,
+            overlap=ov,
+            mode=s.search_chunk_mode,
+        )
         new_chunks.extend(pieces)
 
     new_vectors: list[list[float]] = []

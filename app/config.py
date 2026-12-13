@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     context_summary_llm_batch: int = 5
     # true：每次 reason 把完整 invoke 消息写入 artifacts/projection_dumps
     context_dump_projection: bool = False
+    # TOK-1：进模 token 硬上限；0=关闭裁剪。换模型时按窗口调大（宜宽不宜紧）
+    context_token_budget: int = 0
+    # 估算：chars / chars_per_token ≈ tokens（非真实 tokenizer）
+    context_chars_per_token: float = 4.0
 
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）
@@ -118,6 +122,8 @@ class Settings(BaseSettings):
     search_index_dir: str = "artifacts/search_index"
     search_chunk_lines: int = 40  # 行窗长度
     search_chunk_overlap: int = 10  # 相邻块重叠行数
+    # CHUNK-AST：line=固定行窗（默认）；ast=.py 按顶层函数/类切，其它后缀仍行窗
+    search_chunk_mode: str = "line"
     # 目录黑名单（逗号分隔；路径任一层同名即跳过，如 .venv）
     search_ignore_dirs: str = (
         ".git,.venv,venv,node_modules,__pycache__,"
