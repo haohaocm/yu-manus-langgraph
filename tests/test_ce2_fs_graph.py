@@ -18,6 +18,9 @@ def test_next_step_prompt_mentions_fs_discovery():
     assert "grep" in NEXT_STEP_PROMPT
     assert "read_file" in NEXT_STEP_PROMPT
     assert "workspace root" in NEXT_STEP_PROMPT.lower() or "workspace" in NEXT_STEP_PROMPT.lower()
+    assert "workspace_info" in NEXT_STEP_PROMPT
+    assert "absolute" in NEXT_STEP_PROMPT.lower()
+    assert "no absolute path" in NEXT_STEP_PROMPT.lower() or "never claim" in NEXT_STEP_PROMPT.lower()
 
 
 def test_loader_has_fs_tools():

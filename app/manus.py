@@ -24,10 +24,42 @@ from app.graph.ending import on_cancelled
 from app.llm import build_chat_model
 from app.context.events import append_run_event, mirror_step_logs
 from app.runtime.cancel_registry import is_cancelled
+from app.context.long_mem import get_long_memory
+from app.context.long_mem.store import RememberRulesOutcome
 from app.context.memories import RunLogMemory, SessionMemory
 from app.runtime.ingress import prepare_hitl_resume, prepare_ingress
 from app.tasks.store import get_task_store
 from app.tools.loader import load_agent_tools
+
+
+def _remember_rules_graph_result(
+    outcome: RememberRulesOutcome,
+    *,
+    user_prompt: str,
+) -> dict[str, Any]:
+    """把规则快路径结果收成与图终态相近的 dict，供落盘与 API 返回。"""
+    return {
+        "final_answer": outcome.message,
+        "status": "completed",
+        "end_reason": "long_mem_rules_early_exit",
+        "step": 0,
+        "step_logs": [
+            f"long_mem_rules : wrote={len(outcome.rules)} early_exit=1 "
+            f"reason={outcome.reason}"
+        ],
+        "messages": [
+            HumanMessage(content=user_prompt),
+            AIMessage(content=outcome.message),
+        ],
+        "plan": [],
+        "plan_skipped": True,
+        "plan_step_index": 0,
+        "plan_status": [],
+        "plan_version": 0,
+        "replan_count": 0,
+        "plan_blockers": "",
+        "long_mem_rules_written": True,
+    }
 
 
 def _event_snapshot_only(
@@ -379,6 +411,48 @@ def run_manus(
     task_store = get_task_store(settings, path=db_path)
     task_store.mark_running(tid, thread_id=tid, title=ingress.message)
 
+    # LONG-MEM V2：开跑规则快路径（触发→抽取→写 agent.md；仅记规则可早退）
+    rules_outcome = get_long_memory().maybe_remember_rules(
+        ingress.message,
+        llm,
+        settings=settings,
+    )
+    if rules_outcome.written and rules_outcome.early_exit:
+        result = _remember_rules_graph_result(
+            rules_outcome, user_prompt=user_prompt
+        )
+        persisted = RunLogMemory(ingress.run_id).flush_via_persist(
+            thread_id=tid,
+            user_prompt=user_prompt,
+            result=result,
+            task_store=task_store,
+            run_id=ingress.run_id,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=[],
+            existing_committed_run_ids=[],
+        )
+        return {
+            "answer": result["final_answer"],
+            "final_answer": result["final_answer"],
+            "status": "completed",
+            "end_reason": result.get("end_reason") or "",
+            "steps": 0,
+            "step_logs": list(result.get("step_logs") or []),
+            "messages": result.get("messages") or [],
+            "plan": [],
+            "plan_skipped": True,
+            "plan_step_index": 0,
+            "plan_status": [],
+            "plan_version": 0,
+            "replan_count": 0,
+            "plan_blockers": "",
+            "thread_id": tid,
+            "task_id": tid,
+            "event_log": persisted.get("event_snapshot") or {},
+            "run_id": ingress.run_id,
+            "long_mem_rules_written": True,
+        }
+
     recursion = max(steps * 4, 24)
     # 始终带 thread/run/path，供图内 persist_run 与无 checkpointer 时读取
     config = thread_config(
@@ -550,6 +624,41 @@ def iter_manus_events(
         "message_preview": _preview_text(ingress.message, limit=120),
         "run_id": rid,
     }
+
+    # LONG-MEM V2：流式路径同样支持规则快路径早退
+    rules_outcome = get_long_memory().maybe_remember_rules(
+        ingress.message,
+        llm,
+        settings=settings,
+    )
+    if rules_outcome.written and rules_outcome.early_exit:
+        result = _remember_rules_graph_result(
+            rules_outcome, user_prompt=user_prompt
+        )
+        RunLogMemory(rid).flush_via_persist(
+            thread_id=tid,
+            user_prompt=user_prompt,
+            result=result,
+            task_store=task_store,
+            run_id=rid,
+            persist_event_log=persist_event_log,
+            existing_suppressed_run_ids=[],
+            existing_committed_run_ids=[],
+        )
+        yield {
+            "type": "done",
+            "thread_id": tid,
+            "task_id": tid,
+            "status": "completed",
+            "end_reason": result.get("end_reason") or "",
+            "steps": 0,
+            "answer": result["final_answer"],
+            "final_answer": result["final_answer"],
+            "plan": [],
+            "run_id": rid,
+            "long_mem_rules_written": True,
+        }
+        return
 
     last_values: dict[str, Any] = {}
     hitl_pending = False

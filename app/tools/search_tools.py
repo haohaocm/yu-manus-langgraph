@@ -43,6 +43,9 @@ def _cache_key(settings: Settings) -> tuple:
         settings.embedding_base_url,
         settings.embedding_model,
         settings.hybrid_alpha,
+        getattr(settings, "search_vector_backend", "json"),
+        getattr(settings, "vec_db_url", ""),
+        getattr(settings, "search_chunk_mode", "line"),
     )
 
 
@@ -74,11 +77,13 @@ def get_or_build_hybrid_index(
         _cached = build_hybrid_index(settings=s, embedder=emb)
         _cached_key = key
         take_dirty()  # 全量重建后脏标无意义
+        _maybe_sync_cached_to_pg(_cached, s)
         return _cached
 
     if bool(getattr(s, "search_incremental", True)) and peek_dirty():
         dirty = take_dirty()
         try:
+            # 成功时 refresh 内部已 maybe_sync_dirty_paths_to_pg（V4）
             _cached = refresh_hybrid_for_paths(
                 _cached,
                 dirty,
@@ -86,12 +91,24 @@ def get_or_build_hybrid_index(
                 embedder=emb,
             )
         except Exception:
-            # 增量失败：脏标加回并降级全量重建
+            # 增量失败：脏标加回并降级全量重建 + 全表写 PG
             mark_dirty(dirty)
             _cached = build_hybrid_index(settings=s, embedder=emb)
             _cached_key = key
             take_dirty()
+            _maybe_sync_cached_to_pg(_cached, s)
     return _cached
+
+
+def _maybe_sync_cached_to_pg(index: HybridIndex, settings: Settings) -> None:
+    """backend=pgvector 时全量双写 Postgres（仅全量 rebuild 使用；增量见 V4 path sync）。"""
+    from app.search.pgvector_store import maybe_sync_hybrid_to_pg
+
+    maybe_sync_hybrid_to_pg(
+        index.chunks,
+        index.embedding.vectors,
+        settings=settings,
+    )
 
 
 def semantic_search_text(

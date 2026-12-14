@@ -14,5 +14,8 @@ mcp>=1.6.0
 fastapi>=0.115.0
 uvicorn[standard]>=0.34.0
 
+# VEC-DB：PostgreSQL + pgvector 客户端
+psycopg2-binary>=2.9.9
+
 # Dev / test
 pytest>=8.3.0

@@ -56,7 +56,10 @@ from app.prompts import (
     REPLAN_PROMPT,
     SUMMARIZE_PROMPT,
     SYSTEM_PROMPT,
+    is_reason_control_human,
 )
+from app.context.long_mem import format_long_mem_reason_block
+from app.tools.fs_tools import format_workspace_fact_line
 
 
 def _message_content_text(content: object) -> str:
@@ -219,10 +222,14 @@ def make_reason_node(model: BaseChatModel, tools: list):
         tool_fail_block = format_tool_failed_block(
             list(state.get("last_tool_errors") or [])
         )
+        workspace_fact = format_workspace_fact_line(settings=settings)
+        long_mem_block = format_long_mem_reason_block(settings=settings)
         chunks = [
             c
             for c in (
                 plan_ctx,
+                workspace_fact,
+                long_mem_block,
                 eval_block,
                 task_block,
                 tool_fail_block,
@@ -765,15 +772,19 @@ def make_summarize_node(model: BaseChatModel):
     return summarize
 
 
-def make_persist_run_node(*, persist_event_log: bool = True):
+def make_persist_run_node(
+    model: BaseChatModel | None = None,
+    *,
+    persist_event_log: bool = True,
+):
     """
     结束落盘节点：flush 运行日志；正常晋升 ``committed_run_ids``，取消写 suppress。
 
-    不调模型；从 state / config 取 thread_id、run_id、终态字段与 task DB 路径。
+    V3：正常结束时可选调用 LLM 更新 ``preferences.md``（取消跳过）。
     """
 
     def persist_run(state: dict, config: RunnableConfig) -> dict[str, Any]:
-        """落盘运行日志；正常晋升 committed，取消写 suppress。"""
+        """落盘运行日志；正常晋升 committed，取消写 suppress；可更新偏好。"""
         if state.get("persist_run_done"):
             return {}
         conf = (config or {}).get("configurable") or {}
@@ -782,14 +793,16 @@ def make_persist_run_node(*, persist_event_log: bool = True):
         db_path = str(conf.get("checkpoint_path") or "").strip() or None
         user_prompt = first_user_text(state.get("messages") or []) or ""
         status = str(state.get("status") or "completed")
+        final_answer = (state.get("final_answer") or "").strip()
         result = {
             "status": status,
             "end_reason": state.get("end_reason") or "",
             "step": state.get("step", 0),
             "step_logs": list(state.get("step_logs") or []),
             "messages": list(state.get("messages") or []),
-            "final_answer": (state.get("final_answer") or "").strip(),
+            "final_answer": final_answer,
         }
+        from app.context.long_mem import get_long_memory
         from app.context.memories import RunLogMemory
         from app.tasks.store import get_task_store
 
@@ -808,6 +821,26 @@ def make_persist_run_node(*, persist_event_log: bool = True):
             "persist_run_done": True,
             "run_id": rid or str(persisted.get("run_id") or state.get("run_id") or ""),
         }
+        logs = list(state.get("step_logs") or [])
+        # LONG-MEM V3：偏好更新（需模型；无模型则跳过）
+        if model is not None and status != "cancelled":
+            pref_out = get_long_memory().maybe_update_preferences(
+                user_text=user_prompt,
+                assistant_text=final_answer,
+                model=model,
+                status=status,
+                settings=get_settings(),
+            )
+            if pref_out.written:
+                logs.append(
+                    f"long_mem_prefs : wrote={len(pref_out.preferences)} "
+                    f"reason={pref_out.reason}"
+                )
+                out["step_logs"] = logs
+                out["long_mem_prefs_written"] = True
+            elif pref_out.attempted:
+                logs.append(f"long_mem_prefs : skip reason={pref_out.reason}")
+                out["step_logs"] = logs
         if status == "cancelled":
             out["suppressed_run_ids"] = list(persisted.get("suppressed_run_ids") or [])
         else:
@@ -866,10 +899,11 @@ def _last_terminate_args(messages: list) -> dict | None:
 
 
 def _first_user_question(messages: list) -> str:
+    """从图 messages 取首条真实用户问题（跳过 reason 注入控制块）。"""
     for msg in messages:
         if isinstance(msg, HumanMessage):
             text = (msg.content or "").strip()
-            if text and text != NEXT_STEP_PROMPT:
+            if text and not is_reason_control_human(text):
                 return text
     return "(未找到用户问题)"
 

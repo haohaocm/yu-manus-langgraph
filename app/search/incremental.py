@@ -248,6 +248,17 @@ def refresh_hybrid_for_paths(
         else bool(persist)
     )
     if do_persist:
-        save_hybrid_index(refreshed, settings=s)
+        # 只落本地 JSON；PG 走下面 path 增量，避免全表 replace（VEC-DB V4）
+        save_hybrid_index(refreshed, settings=s, sync_pg=False)
+
+    from app.search.pgvector_store import maybe_sync_dirty_paths_to_pg
+
+    maybe_sync_dirty_paths_to_pg(
+        sorted(dirty),
+        new_chunks,
+        new_vectors,
+        settings=s,
+        workspace=str(base),
+    )
 
     return refreshed

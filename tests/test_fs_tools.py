@@ -95,6 +95,7 @@ def test_loader_includes_all_fs_tools():
     names = {t.name for t in load_agent_tools(Settings(mcp_enabled=False))}
     assert {
         "terminate",
+        "workspace_info",
         "list_dir",
         "read_file",
         "grep",

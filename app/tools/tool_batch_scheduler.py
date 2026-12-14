@@ -27,7 +27,7 @@ class ToolKind(str, Enum):
 
 
 # 按副作用分组的工具名（与 HITL / loader 常用名对齐）
-_READ_TOOLS = frozenset({"read_file", "list_dir", "grep"})
+_READ_TOOLS = frozenset({"read_file", "list_dir", "grep", "workspace_info"})
 _SEARCH_TOOLS = frozenset({"semantic_search", "explore_codebase"})
 _WRITE_TOOLS = frozenset({"write_file", "str_replace"})
 _SHELL_TOOLS = frozenset({"run_shell"})

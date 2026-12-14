@@ -28,6 +28,7 @@ _HITL_SKIP_WRAP_NAMES = frozenset(
         "read_file",
         "list_dir",
         "grep",
+        "workspace_info",
         "semantic_search",
         "explore_codebase",
         "mcp_list_tools",

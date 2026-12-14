@@ -47,6 +47,16 @@ from app.search.incremental import (
     refresh_hybrid_for_paths,
     take_dirty,
 )
+from app.search.pgvector_store import (
+    BACKEND_JSON,
+    BACKEND_PGVECTOR,
+    PgVectorHit,
+    PgVectorStore,
+    default_workspace_id,
+    maybe_sync_dirty_paths_to_pg,
+    maybe_sync_hybrid_to_pg,
+    normalize_search_vector_backend,
+)
 from app.search.index import (
     Bm25Index,
     SearchHit,
@@ -100,4 +110,12 @@ __all__ = [
     "peek_dirty",
     "clear_dirty",
     "refresh_hybrid_for_paths",
+    "BACKEND_JSON",
+    "BACKEND_PGVECTOR",
+    "PgVectorHit",
+    "PgVectorStore",
+    "default_workspace_id",
+    "maybe_sync_hybrid_to_pg",
+    "maybe_sync_dirty_paths_to_pg",
+    "normalize_search_vector_backend",
 ]

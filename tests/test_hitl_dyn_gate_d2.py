@@ -27,6 +27,7 @@ def test_should_wrap_matrix():
     assert should_wrap_tool_for_hitl("some_future_plugin")
     assert not should_wrap_tool_for_hitl("read_file")
     assert not should_wrap_tool_for_hitl("list_dir")
+    assert not should_wrap_tool_for_hitl("workspace_info")
     assert not should_wrap_tool_for_hitl("mcp_list_tools")
     assert not should_wrap_tool_for_hitl("terminate")
 

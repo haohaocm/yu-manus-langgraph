@@ -5,8 +5,9 @@ from app.hitl.policy import HitlDecision, classify_tool_call
 
 def test_readonly_allow_auto():
     """只读工具应自动放行。"""
-    for name in ("read_file", "list_dir", "grep", "semantic_search"):
-        v = classify_tool_call(name, {"path": "a.txt"})
+    for name in ("read_file", "list_dir", "grep", "workspace_info", "semantic_search"):
+        args = {} if name == "workspace_info" else {"path": "a.txt"}
+        v = classify_tool_call(name, args)
         assert v.decision == HitlDecision.ALLOW_AUTO, name
 
 

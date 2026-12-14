@@ -9,7 +9,7 @@ def first_user_text(messages: list) -> str:
 
     跳过 next-step 提示、以及以 Current task plan 开头的注入块。
     """
-    from app.prompts import NEXT_STEP_PROMPT
+    from app.prompts import is_reason_control_human
 
     for msg in messages:
         content = getattr(msg, "content", None)
@@ -19,7 +19,7 @@ def first_user_text(messages: list) -> str:
         if type_name != "HumanMessage" and not getattr(msg, "type", "") == "human":
             continue
         text = str(content).strip()
-        if not text or text == NEXT_STEP_PROMPT or text.startswith("Current task plan"):
+        if not text or is_reason_control_human(text):
             continue
         return text
     return ""

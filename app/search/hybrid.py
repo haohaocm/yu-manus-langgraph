@@ -116,10 +116,14 @@ def save_hybrid_index(
     *,
     settings: Settings | None = None,
     index_dir: Path | str | None = None,
+    sync_pg: bool = True,
 ) -> Path:
     """落盘 hybrid 索引：chunks.json + vectors.json + manifest.json。
 
     BM25 不单独序列化词表，加载时可由 chunks 重建（与 CE-6 一致）。
+
+    ``sync_pg``：为 True 且 backend=pgvector 时全量双写 PG（全量 rebuild 用）。
+    增量刷新应设 ``sync_pg=False``，改由 ``maybe_sync_dirty_paths_to_pg``（V4）。
     """
     s = settings or get_settings()
     out = resolve_index_dir(settings=s, index_dir=index_dir)
@@ -147,6 +151,14 @@ def save_hybrid_index(
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    if sync_pg:
+        from app.search.pgvector_store import maybe_sync_hybrid_to_pg
+
+        maybe_sync_hybrid_to_pg(
+            index.chunks,
+            index.embedding.vectors,
+            settings=s,
+        )
     return out
 
 
@@ -167,6 +179,50 @@ def build_and_save_hybrid(
     return index, path
 
 
+def _embedding_raw_for_hybrid(
+    index: HybridIndex,
+    query_vector: list[float],
+    *,
+    settings: Settings,
+    top_k: int,
+) -> list[float]:
+    """
+    为每个 chunk 生成 embedding 原始分（越大越相似）。
+
+    - ``SEARCH_VECTOR_BACKEND=json``（默认）：内存向量 cosine
+    - ``pgvector``：查 Postgres top 池，按 chunk_id 回填；未进池的为 0；
+      若 PG 无命中且内存有对齐向量则回退 cosine
+    """
+    from app.search.pgvector_store import (
+        BACKEND_PGVECTOR,
+        PgVectorStore,
+        default_workspace_id,
+        normalize_search_vector_backend,
+    )
+
+    n = index.size()
+    backend = normalize_search_vector_backend(settings.search_vector_backend)
+    use_pg = backend == BACKEND_PGVECTOR and bool((settings.vec_db_url or "").strip())
+
+    if use_pg:
+        store = PgVectorStore.from_settings(settings)
+        wid = default_workspace_id(settings)
+        pool = min(max(int(top_k) * 10, 50), max(n, int(top_k)))
+        try:
+            pg_hits = store.search(wid, query_vector, top_k=pool)
+        except Exception:
+            pg_hits = []
+        if pg_hits:
+            by_id = {h.chunk_id: float(h.score) for h in pg_hits}
+            return [by_id.get(c.chunk_id, 0.0) for c in index.chunks]
+        # PG 空或失败：有内存向量则回退，避免完全无语义分
+        if index.embedding.size() == n and index.embedding.vectors:
+            return [cosine_similarity(query_vector, v) for v in index.embedding.vectors]
+        return [0.0] * n
+
+    return [cosine_similarity(query_vector, v) for v in index.embedding.vectors]
+
+
 def search_hybrid(
     index: HybridIndex,
     query: str,
@@ -182,6 +238,7 @@ def search_hybrid(
 
     - alpha：embedding 权重，默认读配置 ``hybrid_alpha``（0.5）
     - 两路分数先各自按本次 query 的 max 归一化，再加权
+    - VEC-DB V3：backend=pgvector 时向量分来自 PG top 池，BM25 仍本机
     """
     if top_k < 1:
         raise ValueError("top_k must be >= 1")
@@ -197,7 +254,13 @@ def search_hybrid(
     n = index.size()
     if n == 0:
         return []
-    if index.bm25.size() != n or index.embedding.size() != n:
+    if index.bm25.size() != n:
+        raise ValueError("hybrid index size mismatch (bm25)")
+    # json 路径要求内存向量与 chunks 对齐；pgvector 允许先有 chunks+bm25、向量以 PG 为准
+    from app.search.pgvector_store import BACKEND_PGVECTOR, normalize_search_vector_backend
+
+    backend = normalize_search_vector_backend(s.search_vector_backend)
+    if backend != BACKEND_PGVECTOR and index.embedding.size() != n:
         raise ValueError("hybrid index size mismatch")
 
     q_tokens = tokenize(q)
@@ -205,7 +268,7 @@ def search_hybrid(
 
     emb = embedder or get_embedder(s)
     qv = emb.embed([q])[0]
-    emb_raw = [cosine_similarity(qv, v) for v in index.embedding.vectors]
+    emb_raw = _embedding_raw_for_hybrid(index, qv, settings=s, top_k=top_k)
 
     bm25_norm = _max_normalize([float(x) for x in bm25_raw])
     emb_norm = _max_normalize([float(x) for x in emb_raw])

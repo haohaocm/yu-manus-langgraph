@@ -43,7 +43,7 @@ Agent 用 `write_file` / `str_replace` 改了工作区文件后，若仍用**旧
 
 | ID | 区别 |
 |----|------|
-| **VEC-DB** | 换成开源向量库产品 |
+| **VEC-DB** | 已收口：PG+pgvector；脏 path 同步见 `maybe_sync_dirty_paths_to_pg`（[VEC-DB 知识页](VEC-DB-PostgreSQL-pgvector.md)） |
 | **CHUNK-AST** | 按函数/类切块（已收口，见 [CHUNK-AST-结构切块.md](CHUNK-AST-结构切块.md)）；不是增量刷新本身 |
 | **IDX-WS** | 已完成：全仓可扫可建；IDX-INC 是写后增量维护 |
 

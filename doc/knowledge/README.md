@@ -14,6 +14,7 @@
 | [Cursor与DeepSeek-Harness上下文工程.md](Cursor与DeepSeek-Harness上下文工程.md) | Cursor / DeepSeek Harness 上下文工程详解与对本项目的启示 |
 | [完备投影-本仓库落地.md](完备投影-本仓库落地.md) | 近窗+摘要+pointers 在本仓库的模块与配置 |
 | [MEM-LAYERS-三类记忆.md](MEM-LAYERS-三类记忆.md) | 短期 / 会话 / 运行日志：契约 + 管理类 API（F0） |
+| [LONG-MEM-跨会话记忆.md](LONG-MEM-跨会话记忆.md) | 跨 thread 长期记忆 V0～V4 收口 |
 | [CRED-SCORE-本仓库落地.md](CRED-SCORE-本仓库落地.md) | 证据可信度：打谁/时机/与 HITL·VERIFY·surface 边界（C0） |
 | [ERR-1-工具失败回喂.md](ERR-1-工具失败回喂.md) | 工具契约失败结构化回喂（≠ VERIFY / 瞬时重试） |
 | [工具路径感知并行.md](工具路径感知并行.md) | 工具批调度三层：提示 / 路径切批 / per-path 锁 |
@@ -25,7 +26,9 @@
 | [QUERY-REWRITE-本仓库落地.md](QUERY-REWRITE-本仓库落地.md) | 入口提问整理 |
 | [CHUNK-AST-结构切块.md](CHUNK-AST-结构切块.md) | Python 按函数/类切块（vs 行窗） |
 | [CHUNK-ROUTE-切块分流.md](CHUNK-ROUTE-切块分流.md) | 按后缀分流切块（line/ast/auto；md 标题） |
+| [对照大厂编码Agent-差距.md](对照大厂编码Agent-差距.md) | vs Cursor/Devin：差距与待开发 |
 | [TOK-1-进模token硬上限.md](TOK-1-进模token硬上限.md) | 进模总预算裁剪（投影之后） |
+| [VEC-DB-PostgreSQL-pgvector.md](VEC-DB-PostgreSQL-pgvector.md) | 外置向量：PG+pgvector 选型（V0✅） |
 | [SUBAGENT-EXP-本仓库落地.md](SUBAGENT-EXP-本仓库落地.md) | Explore 只读探索小 Agent |
 | [INGRESS-PRE-本仓库落地.md](INGRESS-PRE-本仓库落地.md) | 图外开跑管道（门卫） |
 | [LangGraph学习笔记.md](LangGraph学习笔记.md) | LEARN-LG |

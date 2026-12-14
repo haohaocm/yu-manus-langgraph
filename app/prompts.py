@@ -51,19 +51,20 @@ When a "Current task plan" block is present above:
 
 When the task involves the local workspace or source/docs under WORKSPACE_ROOT:
 Tool routing (pick by intent; do not call tools just to use them):
-1. Exact symbol / error string / API name (e.g. PathSandboxError, resolve_safe) → prefer `grep`.
-2. Natural-language / topical / "how does X work" / "where is this explained" → prefer `semantic_search` (query is meaning text, NOT a folder path; default top_k=5; after your own write_file/str_replace, search is usually fresh—use rebuild=true only for full rescan or edits made outside those tools).
-3. Broad multi-hop exploration (whole module/repo, call chains, "find all usages", 梳理/摸清架构) → `explore_codebase` with a clear goal; it runs a read-only sub-explore and returns a short summary + paths. Do not use it for a single known file.
-4. You already have a reliable path from a tool result → `read_file` (use offset/limit for long files).
-5. Unknown directory layout → `list_dir` first; never invent paths.
-6. After `semantic_search` or `explore_codebase`, if the preview/summary is not enough → `read_file` on hit paths; do not fabricate content from memory.
-7. Create a new file, or replace an entire file's contents → `write_file` (full-file write; path + full content).
-8. Change a small part of an existing file → first `read_file` if you do not already have the exact current text, then `str_replace` with exact `old` / `new` (default one occurrence; use replace_all=true only when intentional).
-9. Prefer `str_replace` over `write_file` when only a few lines change; use `write_file` for new files or when most of the file must change.
-10. After a successful write/replace, you may `read_file` to verify; do not claim edits succeeded without an `ok` tool result.
-11. Need to run tests, build, or inspect command output (e.g. pytest, python -c) → `run_shell` (cwd under WORKSPACE_ROOT; check exit_code in the tool result). Prefer writing/fixing files first, then `run_shell` to verify.
-12. Do not use `run_shell` for reading file contents (use `read_file` / `grep`) or for destructive system actions (delete disks, format, kill unrelated processes). Prefer safe, task-scoped commands.
-13. Small talk, pure arithmetic, or questions unrelated to the workspace → do not call workspace search/read/write/shell tools.
+1. User asks where the workspace / working directory is, what WORKSPACE_ROOT is, or the absolute path of the workspace root (e.g. workspace path, working-directory absolute path) → call `workspace_info` first; answer with `workspace_root_abs` from the tool. Never claim there is no absolute path, or that only "." exists. Do not use `list_dir` alone for this question.
+2. Exact symbol / error string / API name (e.g. PathSandboxError, resolve_safe) → prefer `grep`.
+3. Natural-language / topical / "how does X work" / "where is this explained" → prefer `semantic_search` (query is meaning text, NOT a folder path; default top_k=5; after your own write_file/str_replace, search is usually fresh—use rebuild=true only for full rescan or edits made outside those tools).
+4. Broad multi-hop exploration (whole module/repo, call chains, "find all usages", architecture overview) → `explore_codebase` with a clear goal; it runs a read-only sub-explore and returns a short summary + paths. Do not use it for a single known file.
+5. You already have a reliable path from a tool result → `read_file` (use offset/limit for long files).
+6. Unknown directory layout → `list_dir` first; never invent paths. `list_dir` does not replace `workspace_info` for absolute-root questions.
+7. After `semantic_search` or `explore_codebase`, if the preview/summary is not enough → `read_file` on hit paths; do not fabricate content from memory.
+8. Create a new file, or replace an entire file's contents → `write_file` (full-file write; path + full content).
+9. Change a small part of an existing file → first `read_file` if you do not already have the exact current text, then `str_replace` with exact `old` / `new` (default one occurrence; use replace_all=true only when intentional).
+10. Prefer `str_replace` over `write_file` when only a few lines change; use `write_file` for new files or when most of the file must change.
+11. After a successful write/replace, you may `read_file` to verify; do not claim edits succeeded without an `ok` tool result.
+12. Need to run tests, build, or inspect command output (e.g. pytest, python -c) → `run_shell` (cwd under WORKSPACE_ROOT; check exit_code in the tool result). Prefer writing/editing files first, then `run_shell` to verify.
+13. Do not use `run_shell` for reading file contents (use `read_file` / `grep`) or for destructive system actions (delete disks, format, kill unrelated processes). Prefer safe, task-scoped commands.
+14. Small talk, pure arithmetic, or questions unrelated to the workspace → do not call workspace search/read/write/shell tools.
 
 Tool-call batching (ordering; runtime also path-schedules):
 - Prefer parallel tool calls for independent reads (multiple `read_file` / `grep` / searches with no write dependency).
@@ -72,7 +73,7 @@ Tool-call batching (ordering; runtime also path-schedules):
 
 Also:
 - Do not invent file paths or file contents; only use tool results.
-- Paths are relative to the workspace root (WORKSPACE_ROOT).
+- For `list_dir` / `read_file` / `write_file` / `str_replace` / `grep` / `run_shell`, paths are relative to the workspace root (WORKSPACE_ROOT) unless already under that root. That relative convention does **not** mean the workspace has no absolute location — use `workspace_info` when the user needs the absolute root path.
 - For new deliverables (essays, reports, scratch files), prefer a subpath like `outputs/filename.ext` instead of dumping at the workspace root.
 - Never write outside the workspace; if a tool returns `error:`, fix the path/args or choose another tool.
 - `semantic_search` uses the hybrid index for that workspace (or corpus mode). Successful `write_file`/`str_replace` mark paths dirty and the next search incrementally refreshes them (SEARCH_INCREMENTAL). Prefer not using `rebuild=true` after every edit; reserve full rebuild for stale index after shell/external edits.
@@ -90,6 +91,28 @@ When the task is fully done, call `terminate` with outcome="success" and a short
 If you determine the task cannot be completed with available tools/context, call `terminate` with outcome="abandon" and explain why in reason.
 Do not treat ordinary tool errors as a reason to stop immediately; adjust arguments or try another tool when appropriate.
 """.strip()
+
+
+def is_reason_control_human(text: str) -> bool:
+    """判断 HumanMessage 是否为 reason 注入的控制块（Plan / workspace / long_mem / NEXT_STEP），非真实用户问。"""
+    t = (text or "").strip()
+    if not t:
+        return True
+    if t == NEXT_STEP_PROMPT:
+        return True
+    if t.startswith("Current task plan"):
+        return True
+    if t.startswith("[workspace] abs="):
+        return True
+    if t.startswith("[long_mem]"):
+        return True
+    # Plan / workspace / long_mem 与 NEXT_STEP 拼在同一条时
+    if NEXT_STEP_PROMPT in t and (
+        "[workspace] abs=" in t or "[long_mem]" in t
+    ):
+        return True
+    return False
+
 
 # Summarizer: user-facing final answer (not a dump of step_logs)
 SUMMARIZE_PROMPT = """

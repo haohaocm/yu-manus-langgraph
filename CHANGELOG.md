@@ -2,6 +2,23 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.14 — 2026-12-14
+
+外置向量库可选；工作区绝对路径问答；跨会话长期记忆 P0。
+
+### 新增 / 强化
+
+- **VEC-DB**：PostgreSQL + pgvector（`manus_vec`）；`PgVectorStore`；hybrid 可选读/写；增量 path；默认仍 json
+- **WS-PATH-FIX**：`workspace_info` + 提示纠偏 + reason `[workspace]` 注入
+- **LONG-MEM P0**：`agent.md` / `preferences.md`；cache + 进模；开跑记规则；结束更新偏好
+- **实战 / 文档**：AUTO-INDEX、TOK-1 宽预算、VEC dogfood、LONG-MEM/WS-PATH 烟测 records；完成情况 v1.12.14
+
+### 说明
+
+- 完成情况：[`doc/development/平台完成情况-v1.12.14.md`](doc/development/平台完成情况-v1.12.14.md)
+- 收工说明：[`doc/records/2026-12-14-今日收工与发布说明.md`](doc/records/2026-12-14-今日收工与发布说明.md)
+- 明日安排：[`doc/development/plans/2026-12-15-明日工作安排.md`](doc/development/plans/2026-12-15-明日工作安排.md)
+
 ## 1.12.10 — 2026-12-13
 
 检索结构切块与类型分流；进模 token 硬帽；IDE 一键 shell；写项目自测收口。

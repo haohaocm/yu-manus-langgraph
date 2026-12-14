@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     context_token_budget: int = 0
     # 估算：chars / chars_per_token ≈ tokens（非真实 tokenizer）
     context_chars_per_token: float = 4.0
+    # LONG-MEM V1：reason 旁注入长期记忆摘要的最大字符数；0=不注入
+    long_mem_prompt_max_chars: int = 4000
+    # LONG-MEM V2：开跑「记住规则」快路径（启发式触发 + LLM 抽取 + 写 agent.md）
+    long_mem_rules_fastpath_enabled: bool = True
+    # LONG-MEM V3：结束 persist 时抽取并写入 preferences.md
+    long_mem_prefs_on_persist_enabled: bool = True
 
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）
@@ -156,6 +162,12 @@ class Settings(BaseSettings):
     search_incremental: bool = True
     # 增量刷新后是否落盘 chunks/vectors（P2 refresh 使用）
     search_inc_persist: bool = True
+    # VEC-DB：json=本地 vectors.json cosine；pgvector=向量写/读走 VM Postgres（BM25 仍本机 hybrid）
+    search_vector_backend: str = "json"
+    # postgresql://user:pass@host:5432/manus_vec ；backend=pgvector 时必填
+    vec_db_url: str = ""
+    # 须与 sql/manus_vec_v1.sql 中 vector(N) 一致（bge-m3=1024）
+    vec_db_dim: int = 1024
 
     # CRED-SCORE：工具结果统一可信度评估（rules；默认开）
     cred_score_enabled: bool = True

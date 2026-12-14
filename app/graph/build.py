@@ -50,7 +50,7 @@ def build_manus_graph(
     graph.add_node("tools", make_tools_node(tool_list, model))
     graph.add_node("verify_task", make_verify_task_node())
     graph.add_node("summarize", make_summarize_node(model))
-    graph.add_node("persist_run", make_persist_run_node())
+    graph.add_node("persist_run", make_persist_run_node(model))
 
     graph.add_edge(START, "query_rewrite")
     graph.add_edge("query_rewrite", "plan_clf")

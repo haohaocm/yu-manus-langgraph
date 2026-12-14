@@ -120,6 +120,10 @@ def prepare_ingress(
     begin_run(tid, run_id)
     # 运行日志：开跑建立过程缓冲（结束 persist 再 flush）
     RunLogMemory.begin(run_id, text)
+    # LONG-MEM V1：开跑刷新工作根长期记忆 cache（只读；写入在 V2/V3）
+    from app.context.long_mem import refresh_long_mem_on_ingress
+
+    refresh_long_mem_on_ingress(settings=cfg)
     invoke_input = (
         build_resume_invoke_input(text, run_id=run_id)
         if resume

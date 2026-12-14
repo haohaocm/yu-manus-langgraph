@@ -8,7 +8,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field, create_model
 
 from app.config import Settings, get_settings
-from app.tools.fs_tools import grep, list_dir, read_file
+from app.tools.fs_tools import grep, list_dir, read_file, workspace_info
 from app.tools.fs_write import str_replace, write_file
 from app.tools.local_tools import add, echo, terminate
 from app.tools.shell_tools import run_shell
@@ -47,6 +47,7 @@ def load_agent_tools(
     s = settings or get_settings()
     tools: list = [
         terminate,
+        workspace_info,
         list_dir,
         read_file,
         grep,

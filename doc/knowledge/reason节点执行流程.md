@@ -16,12 +16,16 @@ flowchart TD
   G --> H[build_model_context<br/>近窗 + 可选滚动摘要]
   H --> I[拼 next_prompt 块]
   I --> I1[plan_ctx]
+  I --> I1b["[workspace] abs"]
+  I --> I1c["[long_mem] 截断摘要"]
   I --> I2["[eval_failed] 若有"]
   I --> I3["[verify_task_failed] 若有"]
   I --> I4["[tool_failed] 若有 ERR-1"]
   I --> I5[cred_usage 若有]
   I --> I6[NEXT_STEP_PROMPT]
   I1 --> J
+  I1b --> J
+  I1c --> J
   I2 --> J
   I3 --> J
   I4 --> J

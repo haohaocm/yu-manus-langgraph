@@ -1,4 +1,7 @@
-"""CE-2：本地 list_dir / read_file / grep（经 path_sandbox；纯 Python，不调系统 grep）。"""
+"""CE-2：本地 list_dir / read_file / grep（经 path_sandbox；纯 Python，不调系统 grep）。
+
+WS-PATH-FIX：另含只读 ``workspace_info``（暴露工作根绝对路径，不扫盘）。
+"""
 
 from __future__ import annotations
 
@@ -7,8 +10,14 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from app.config import Settings, get_settings
 from app.tools.path_lock import locked_read
-from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+from app.tools.path_sandbox import (
+    PathSandboxError,
+    get_workspace_root,
+    project_root,
+    resolve_safe,
+)
 
 # 防止一次列出/读入/命中过多撑爆上下文
 _DEFAULT_MAX_ENTRIES = 200
@@ -204,6 +213,37 @@ def grep_text(
         if truncated:
             body += f"\n... truncated, max_matches={max_matches}"
         return header + "\n" + body
+
+
+def format_workspace_info(*, settings: Settings | None = None) -> str:
+    """组装工作区路径摘要：配置原文、绝对工作根、Agent 仓库根（只读，不列举文件）。"""
+    s = settings or get_settings()
+    raw = (s.workspace_root or "").strip() or "artifacts/agent_workspace"
+    abs_root = get_workspace_root(s)
+    return "\n".join(
+        [
+            f"workspace_root_config={raw}",
+            f"workspace_root_abs={abs_root}",
+            f"project_root={project_root()}",
+            "note: list_dir/read_file/write paths are relative to workspace_root_abs "
+            "(absolute paths under that root are also accepted by the sandbox).",
+        ]
+    )
+
+
+def format_workspace_fact_line(*, settings: Settings | None = None) -> str:
+    """一行工作根绝对路径事实，供 reason 注入（非工具调用）。"""
+    return f"[workspace] abs={get_workspace_root(settings)}"
+
+
+@tool
+def workspace_info() -> str:
+    """Return the configured workspace root absolute path (and related roots).
+
+    Call when the user asks where the workspace / working directory is, what the
+    absolute path is, or what WORKSPACE_ROOT resolves to. Does not list files.
+    """
+    return format_workspace_info()
 
 
 @tool
