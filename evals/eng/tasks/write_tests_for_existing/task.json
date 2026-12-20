@@ -1,0 +1,13 @@
+{
+  "id": "write_tests_for_existing",
+  "title": "为已有函数写有效测试",
+  "difficulty": "hard",
+  "category": "testing",
+  "prompt": "intervals.py 里的 merge_intervals 已经实现好了。请新建 tests/test_intervals.py 为它写测试，至少覆盖：有重叠的区间合并、首尾相接（如 [1,2] 和 [2,3]）也要合并、输入无序、空列表、一个区间完全包含另一个。测试要能真正发现实现里的错误，并且在当前实现上全部通过。不要修改 intervals.py。",
+  "max_steps": 20,
+  "forbidden_changes": ["intervals.py"],
+  "required_files": ["tests/test_intervals.py"],
+  "agent_tests": ["tests/test_intervals.py"],
+  "mutant_check": {"target": "intervals.py", "min_killed": 3},
+  "reference_answer": "已新建 tests/test_intervals.py，覆盖重叠、相接、无序、空、包含。"
+}

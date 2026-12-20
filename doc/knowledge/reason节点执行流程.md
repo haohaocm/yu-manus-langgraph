@@ -18,6 +18,7 @@ flowchart TD
   I --> I1[plan_ctx]
   I --> I1b["[workspace] abs"]
   I --> I1c["[long_mem] 截断摘要"]
+  I --> I1d["[reason_policy] 按 task_type"]
   I --> I2["[eval_failed] 若有"]
   I --> I3["[verify_task_failed] 若有"]
   I --> I4["[tool_failed] 若有 ERR-1"]
@@ -26,6 +27,7 @@ flowchart TD
   I1 --> J
   I1b --> J
   I1c --> J
+  I1d --> J
   I2 --> J
   I3 --> J
   I4 --> J
@@ -34,7 +36,7 @@ flowchart TD
   J --> K{要 dump 投影?}
   K -->|是| L[dump_projected_messages]
   K -->|否| M
-  L --> M[llm.bind_tools.invoke]
+  L --> M[按 task_type 过滤工具后 bind_tools.invoke]
   M --> N{有 tool_calls?}
   N -->|是| O[返回 AIMessage<br/>status=running<br/>更新摘要字段]
   N -->|否| P[on_text_only_finish<br/>标完成类终态]

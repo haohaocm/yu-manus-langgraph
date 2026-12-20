@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from math import ceil
-from typing import Sequence
+from typing import Any, Sequence
 
 from langchain_core.messages import (
     AIMessage,
@@ -19,6 +20,15 @@ _TOOL_TRIM_PLACEHOLDER = (
     "[trimmed: tool result omitted to fit context token budget; "
     "use read_file on persisted path if needed]"
 )
+
+# 旧 AIMessage 的 tool_calls 参数中，超过该长度的字符串值会被替换为占位
+_ARG_TRIM_MIN_CHARS = 200
+
+# 工具定义被聊天模板（hermes）包进 system 时附带的固定说明文字，约略估计
+_TOOLS_TEMPLATE_OVERHEAD_TOKENS = 200
+
+# 自动推导出的消息预算下限：窗口过小时也至少留这么多给消息
+_MIN_AUTO_BUDGET = 512
 
 
 def message_content_text(content: object) -> str:
@@ -55,19 +65,92 @@ def estimate_tokens(text: str, *, chars_per_token: float = 4.0) -> int:
     return int(ceil(n / float(chars_per_token)))
 
 
+def tool_calls_text(msg: BaseMessage) -> str:
+    """
+    把 AIMessage 的 ``tool_calls``（name + args）序列化成 JSON 文本，供估算。
+
+    这部分会随请求发给模型（如 ``write_file`` 的整段 content），不能漏算；
+    非 AIMessage 或无调用时返回空串。``ensure_ascii=False`` 避免中文被转义放大。
+    """
+    if not isinstance(msg, AIMessage) or not msg.tool_calls:
+        return ""
+    payload = [
+        {"name": tc.get("name"), "arguments": tc.get("args") or {}}
+        for tc in msg.tool_calls
+    ]
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def estimate_messages_tokens(
     messages: Sequence[BaseMessage] | None,
     *,
     chars_per_token: float = 4.0,
 ) -> int:
-    """对消息列表各条 ``content`` 估算 token 并求和（忽略 tool_calls 等结构化字段）。"""
+    """对消息列表估算 token 并求和：各条 ``content`` + AIMessage 的 ``tool_calls`` 参数。"""
     total = 0
     for msg in messages or []:
         total += estimate_tokens(
             message_content_text(getattr(msg, "content", None)),
             chars_per_token=chars_per_token,
         )
+        total += estimate_tokens(tool_calls_text(msg), chars_per_token=chars_per_token)
     return total
+
+
+def estimate_tools_tokens(
+    tools: Sequence[Any] | None,
+    *,
+    chars_per_token: float = 4.0,
+) -> int:
+    """
+    估算 ``bind_tools`` 注入的工具定义（tool schema）占用的 token。
+
+    按 OpenAI tool JSON 计字符，再加聊天模板的固定说明开销；无工具返回 0。
+    单个工具无法转换时跳过，不影响整体估算。
+    """
+    if not tools:
+        return 0
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    chars = 0
+    for tool in tools:
+        try:
+            spec = convert_to_openai_tool(tool)
+        except Exception:  # noqa: BLE001 — 非标准工具对象只影响估算
+            continue
+        chars += len(json.dumps(spec, ensure_ascii=False))
+    if chars_per_token <= 0:
+        raise ValueError("chars_per_token must be > 0")
+    return int(ceil(chars / float(chars_per_token))) + _TOOLS_TEMPLATE_OVERHEAD_TOKENS
+
+
+def effective_context_budget(
+    *,
+    context_window: int,
+    max_output_tokens: int,
+    safety_margin: int,
+    tools_tokens: int = 0,
+    explicit_budget: int = 0,
+) -> int:
+    """
+    推导本次请求「消息部分」可用的 token 预算。
+
+    - ``context_window <= 0``：不自动推导，直接返回 ``explicit_budget``（0=关闭裁剪）。
+    - 否则 ``auto = 窗口 − 输出预留 − 安全余量 − 工具定义``，下限 ``_MIN_AUTO_BUDGET``；
+      若 ``explicit_budget > 0`` 取两者较小值。
+    """
+    if context_window <= 0:
+        return int(explicit_budget)
+    auto = (
+        int(context_window)
+        - max(0, int(max_output_tokens))
+        - max(0, int(safety_margin))
+        - max(0, int(tools_tokens))
+    )
+    auto = max(_MIN_AUTO_BUDGET, auto)
+    if explicit_budget > 0:
+        return min(int(explicit_budget), auto)
+    return auto
 
 
 @dataclass(frozen=True)
@@ -102,6 +185,33 @@ def _copy_with_content(msg: BaseMessage, content: str) -> BaseMessage:
         return HumanMessage(content=content, id=getattr(msg, "id", None))
     # 未知类型：尽量用同型构造
     return msg.__class__(content=content)  # type: ignore[call-arg]
+
+
+def _trim_tool_call_args(msg: AIMessage) -> AIMessage | None:
+    """
+    把 AIMessage 中过长的 tool_calls 字符串参数换成 ``[trimmed N chars]``。
+
+    保留工具名、id 与短参数（如 path），使「调用 → ToolMessage」配对不断；
+    无可裁参数时返回 ``None``。
+    """
+    if not msg.tool_calls:
+        return None
+    changed = False
+    new_calls: list[dict[str, Any]] = []
+    for tc in msg.tool_calls:
+        args = dict(tc.get("args") or {})
+        for key, val in list(args.items()):
+            if isinstance(val, str) and len(val) > _ARG_TRIM_MIN_CHARS:
+                args[key] = f"[trimmed {len(val)} chars]"
+                changed = True
+        new_calls.append({**tc, "args": args})
+    if not changed:
+        return None
+    return AIMessage(
+        content=msg.content,
+        tool_calls=new_calls,
+        id=getattr(msg, "id", None),
+    )
 
 
 def _protected_indices(messages: list[BaseMessage]) -> set[int]:
@@ -182,6 +292,25 @@ def trim_messages_to_budget(
                 budget=int(budget),
             )
 
+    # 阶段 1b：从早到晚压缩旧 AIMessage 里过长的 tool_calls 参数（写文件的整段代码等）
+    for i, msg in enumerate(out):
+        if i in protected or not isinstance(msg, AIMessage):
+            continue
+        slim = _trim_tool_call_args(msg)
+        if slim is None:
+            continue
+        out[i] = slim
+        changed = True
+        if _fit():
+            after = estimate_messages_tokens(out, chars_per_token=chars_per_token)
+            return TrimResult(
+                messages=tuple(out),
+                trimmed=True,
+                tokens_before=before,
+                tokens_after=after,
+                budget=int(budget),
+            )
+
     # 阶段 2：压缩其它非保护消息（摘要侧车、旧 AI 等）
     for i, msg in enumerate(out):
         if i in protected:
@@ -245,8 +374,11 @@ def trim_messages_to_budget(
 
 __all__ = [
     "TrimResult",
+    "effective_context_budget",
     "estimate_messages_tokens",
     "estimate_tokens",
+    "estimate_tools_tokens",
     "message_content_text",
+    "tool_calls_text",
     "trim_messages_to_budget",
 ]

@@ -17,7 +17,7 @@
 HTTP / run_manus / iter_manus_events
   → prepare_ingress(...)          ← 图外 INGRESS
   → graph.stream / invoke
-       → query_rewrite → plan_clf → …
+       → query_rewrite → task_clf → plan_clf → …
 ```
 
 ---

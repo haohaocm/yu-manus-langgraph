@@ -1,0 +1,9 @@
+{
+  "id": "config_and_code",
+  "title": "新增配置项并在代码中生效",
+  "difficulty": "medium",
+  "category": "multifile",
+  "prompt": "请给这个小客户端增加请求超时配置：\n1. 在 config.json 中新增 \"timeout\": 10；\n2. client.py 的 load_config(path) 读取 timeout，配置文件里没有 timeout 时默认 5；\n3. build_request(config, path) 返回的字典里增加 \"timeout\" 字段，取自 config。\n其它已有行为保持不变。",
+  "max_steps": 18,
+  "reference_answer": "已在 config.json 加 timeout=10，load_config 默认 5，build_request 带上 timeout。"
+}

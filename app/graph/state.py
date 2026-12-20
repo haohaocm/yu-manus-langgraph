@@ -60,6 +60,8 @@ class ManusState(TypedDict):
     plan_acceptance: NotRequired[list]
     # 任务级门禁最近一次结果
     last_task_verify: NotRequired[dict]
+    # 改代码类收尾证据门禁本轮已拦截次数（达到上限后放行并标注未通过自检）
+    edit_gate_blocks: NotRequired[int]
     # SUBAGENT-EXP：最近一次 explore_codebase 报告（摘要/路径等）
     explore_last_report: NotRequired[dict]
     # QUERY-REWRITE：整理后的有效任务文本与元数据（供 plan_clf/plan）
@@ -74,6 +76,10 @@ class ManusState(TypedDict):
     plan_clf_reason: NotRequired[str]
     plan_clf_source: NotRequired[str]
     plan_clf_confidence: NotRequired[str]
+    # REASON-TASK T0：任务类型（qa/edit/explore/general；与 need_plan 正交）
+    task_type: NotRequired[str]
+    task_type_reason: NotRequired[str]
+    task_type_source: NotRequired[str]
     # 可选关键产物：[{path, text?}, ...]
     plan_verify_files: NotRequired[list]
     # 本轮开跑身份（INGRESS 写入；persist_run 落盘用）
@@ -97,3 +103,5 @@ class ManusState(TypedDict):
     evidence_creds: NotRequired[list]
     # ERR-1：本轮工具契约失败摘要（tools 后处理覆盖写入）
     last_tool_errors: NotRequired[list]
+    # LONG-MEM-NEST N2：长期记忆焦点目录（相对 WORKSPACE_ROOT；工具成功后更新）
+    long_mem_focus_dir: NotRequired[str]

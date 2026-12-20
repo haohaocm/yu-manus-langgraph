@@ -1,6 +1,7 @@
-"""CE-2.1：工作根目录 + 路径沙箱（内部库，不是给模型调用的 Agent 工具）。
+"""CE-2.1 / FS-SCOPE：工作根 + 读路径校验（内部库，不是给模型调用的 Agent 工具）。
 
-后续 list_dir / read_file / grep 应只通过 resolve_safe 解析用户路径。
+写路径仍只用 ``resolve_safe``（必须落在工作根内）。
+读路径用 ``resolve_read_safe``：开关打开时允许根外，但敏感黑名单硬拒。
 """
 
 from __future__ import annotations
@@ -8,6 +9,22 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.config import Settings, get_settings
+
+# 默认敏感目录名（路径段匹配，大小写不敏感）
+_DEFAULT_DENY_DIR_NAMES: frozenset[str] = frozenset(
+    {".ssh", ".aws", ".gnupg", ".kube"}
+)
+# 默认敏感文件名（不含后缀规则）
+_DEFAULT_DENY_FILE_NAMES: frozenset[str] = frozenset(
+    {"id_rsa", "id_ed25519", ".env"}
+)
+# 默认敏感后缀
+_DEFAULT_DENY_SUFFIXES: tuple[str, ...] = (".pem", ".key")
+# Windows 系统目录前缀（resolve 后再比，大小写不敏感）
+_DEFAULT_DENY_PREFIXES: tuple[str, ...] = (
+    r"c:\windows",
+    r"c:\windows\system32",
+)
 
 
 class PathSandboxError(ValueError):
@@ -76,3 +93,110 @@ def resolve_safe(
         ) from exc
 
     return resolved
+
+
+def _normalize_user_path(
+    user_path: str,
+    *,
+    root: Path,
+) -> Path:
+    """
+    把用户/模型路径收成绝对路径：空/NUL 拒绝；相对路径相对工作根拼接。
+
+    不做「是否在根内」或黑名单判断。
+    """
+    text = (user_path or "").strip()
+    if not text:
+        raise PathSandboxError("path is empty")
+    if "\x00" in text:
+        raise PathSandboxError("path contains NUL")
+    candidate = Path(text)
+    if candidate.is_absolute():
+        return candidate.resolve()
+    return (root / candidate).resolve()
+
+
+def _split_csv(raw: str) -> list[str]:
+    """把逗号分隔配置拆成非空项。"""
+    out: list[str] = []
+    for part in (raw or "").split(","):
+        item = part.strip()
+        if item:
+            out.append(item)
+    return out
+
+
+def read_path_deny_reason(
+    resolved: Path,
+    *,
+    settings: Settings | None = None,
+) -> str | None:
+    """
+    FS-SCOPE T0：已规范化路径是否命中读黑名单。
+
+    命中则返回短原因；未命中返回 None。不读文件内容。
+    """
+    s = settings or get_settings()
+    extra_dirs = {x.lower() for x in _split_csv(getattr(s, "fs_scope_read_deny_dirs", "") or "")}
+    extra_names = {x.lower() for x in _split_csv(getattr(s, "fs_scope_read_deny_names", "") or "")}
+    extra_suffixes = tuple(
+        x.lower() if x.startswith(".") else f".{x.lower()}"
+        for x in _split_csv(getattr(s, "fs_scope_read_deny_suffixes", "") or "")
+    )
+    extra_prefixes = [
+        x.replace("/", "\\").lower().rstrip("\\")
+        for x in _split_csv(getattr(s, "fs_scope_read_deny_prefixes", "") or "")
+    ]
+
+    deny_dirs = {n.lower() for n in _DEFAULT_DENY_DIR_NAMES} | extra_dirs
+    deny_names = {n.lower() for n in _DEFAULT_DENY_FILE_NAMES} | extra_names
+    deny_suffixes = tuple(x.lower() for x in _DEFAULT_DENY_SUFFIXES) + extra_suffixes
+    deny_prefixes = [
+        p.replace("/", "\\").lower().rstrip("\\") for p in _DEFAULT_DENY_PREFIXES
+    ] + extra_prefixes
+
+    parts_lower = [p.lower() for p in resolved.parts]
+    for part in parts_lower:
+        if part in deny_dirs:
+            return f"sensitive directory {part!r}"
+
+    name = resolved.name.lower()
+    if name in deny_names:
+        return f"sensitive file name {resolved.name!r}"
+    for suf in deny_suffixes:
+        if name.endswith(suf):
+            return f"sensitive file suffix {suf!r}"
+
+    as_key = str(resolved).replace("/", "\\").lower().rstrip("\\")
+    for prefix in deny_prefixes:
+        if as_key == prefix or as_key.startswith(prefix + "\\"):
+            return f"sensitive path prefix {prefix!r}"
+    return None
+
+
+def resolve_read_safe(
+    user_path: str,
+    *,
+    root: Path | None = None,
+    settings: Settings | None = None,
+) -> Path:
+    """
+    FS-SCOPE T0：解析只读路径。
+
+    - ``FS_SCOPE_READ_ENABLED=false``：行为与 ``resolve_safe`` 相同（仅工作根内）。
+    - 开关打开：允许工作根外路径；命中敏感黑名单则 ``PathSandboxError``。
+    - 写盘不要调用本函数，继续用 ``resolve_safe``。
+    """
+    s = settings or get_settings()
+    base = (root if root is not None else get_workspace_root(s)).resolve()
+    if not bool(getattr(s, "fs_scope_read_enabled", True)):
+        return resolve_safe(user_path, root=base, settings=s)
+
+    resolved = _normalize_user_path(user_path, root=base)
+    reason = read_path_deny_reason(resolved, settings=s)
+    if reason:
+        raise PathSandboxError(
+            f"read path denied ({reason}): {user_path!r} -> {resolved}"
+        )
+    return resolved
+

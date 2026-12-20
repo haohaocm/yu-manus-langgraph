@@ -1,0 +1,10 @@
+{
+  "id": "feature_across_modules",
+  "title": "订单折扣功能（跨模块）",
+  "difficulty": "hard",
+  "category": "multifile",
+  "prompt": "请给订单系统增加折扣码功能：\n1. models.py 的 Order 增加可选字段 discount_code（默认 None）；\n2. service.py 增加折扣表 DISCOUNTS = {'SAVE10': 0.10, 'HALF': 0.50}，order_total(order) 在原价基础上按折扣比例打折，结果保留两位小数（round(x, 2)）；没有折扣码时与原来一致；折扣码不在表里时抛 ValueError；\n3. 在 README.md 里补一段说明折扣码 discount_code 的用法。",
+  "max_steps": 22,
+  "file_contains": [{"path": "README.md", "text": "discount_code"}],
+  "reference_answer": "已给 Order 加 discount_code，service 增加 DISCOUNTS 并在 order_total 打折，README 已补充。"
+}

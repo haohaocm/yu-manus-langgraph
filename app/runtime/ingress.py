@@ -93,6 +93,21 @@ def build_resume_invoke_input(message: str, *, run_id: str = "") -> dict[str, An
     return data
 
 
+def normalize_client_thread_id(thread_id: str | None) -> str | None:
+    """
+    规范化客户端传入的 thread_id。
+
+    空串、以及前端曾误用的占位符 ``(pending)`` / ``pending``，一律视为「未传」，
+    由调用方新建 UUID，避免脏 checkpoint 被续聊。
+    """
+    tid = (thread_id or "").strip()
+    if not tid:
+        return None
+    if tid.lower() in {"(pending)", "pending"}:
+        return None
+    return tid
+
+
 def prepare_ingress(
     message: str,
     *,
@@ -110,7 +125,7 @@ def prepare_ingress(
     """
     cfg = settings or get_settings()
     text = (message or "").strip()
-    raw_tid = (thread_id or "").strip()
+    raw_tid = normalize_client_thread_id(thread_id)
     thread_is_new = not bool(raw_tid)
     tid = raw_tid or new_thread_id()
     steps = int(max_steps if max_steps is not None else cfg.max_steps)

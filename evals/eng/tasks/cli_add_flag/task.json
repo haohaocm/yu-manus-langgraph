@@ -1,0 +1,9 @@
+{
+  "id": "cli_add_flag",
+  "title": "命令行脚本加 --dry-run",
+  "difficulty": "medium",
+  "category": "feature",
+  "prompt": "cleanup.py 是一个删除临时文件的命令行脚本（main(argv) 返回处理的文件数）。请给它增加 --dry-run 参数：\n- 开启时不删除任何文件，对每个匹配文件打印一行 'would delete: <路径>'；\n- 不开启时行为不变（删除并打印 'deleted: <路径>'）；\n- 两种模式下 main 的返回值都是匹配到的文件数。",
+  "max_steps": 18,
+  "reference_answer": "已为 cleanup.py 增加 --dry-run，只打印 would delete 不删除。"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "edge_case_empty",
+  "title": "统计函数处理空输入",
+  "difficulty": "easy",
+  "category": "robustness",
+  "prompt": "stats.py 里的 mean 和 summarize 遇到空列表或 None 会崩溃，列表里混有 None 也会崩溃。请按以下约定修改：\n1. 列表中的 None 元素一律忽略；\n2. mean(values)：values 为 None、空列表或全是 None 时返回 None，否则返回平均值；\n3. summarize(values)：返回 {'count', 'mean', 'max', 'min'}，count 是有效元素个数；没有有效元素时返回 {'count': 0, 'mean': None, 'max': None, 'min': None}。",
+  "max_steps": 16,
+  "reference_answer": "已让 mean/summarize 忽略 None，并在无有效元素时返回 None 值。"
+}

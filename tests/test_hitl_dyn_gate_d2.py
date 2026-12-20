@@ -19,14 +19,15 @@ def _hitl_on(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_should_wrap_matrix():
-    """写/shell/mcp 要包；读/列目录/terminate 不包。"""
+    """写/shell/mcp/路径只读三件套要包；workspace_info/terminate 不包。"""
     assert should_wrap_tool_for_hitl("write_file")
     assert should_wrap_tool_for_hitl("run_shell")
     assert should_wrap_tool_for_hitl("mcp_call")
     assert should_wrap_tool_for_hitl("mcp_call_many")
     assert should_wrap_tool_for_hitl("some_future_plugin")
-    assert not should_wrap_tool_for_hitl("read_file")
-    assert not should_wrap_tool_for_hitl("list_dir")
+    assert should_wrap_tool_for_hitl("read_file")
+    assert should_wrap_tool_for_hitl("list_dir")
+    assert should_wrap_tool_for_hitl("grep")
     assert not should_wrap_tool_for_hitl("workspace_info")
     assert not should_wrap_tool_for_hitl("mcp_list_tools")
     assert not should_wrap_tool_for_hitl("terminate")
@@ -80,7 +81,7 @@ def test_mcp_call_hard_deny_no_invoke(tmp_path: Path, monkeypatch):
 
 
 def test_load_agent_tools_wraps_mcp_not_read(tmp_path: Path, monkeypatch):
-    """load 后：mcp_call 被包装（函数身份变）；read_file 仍是原工具。"""
+    """load 后：mcp_call 与 read_file 都被包装（敏感读要能 hard_deny）。"""
     _hitl_on(monkeypatch, tmp_path)
     monkeypatch.setenv("MCP_ENABLED", "false")
     get_settings.cache_clear()
@@ -96,8 +97,9 @@ def test_load_agent_tools_wraps_mcp_not_read(tmp_path: Path, monkeypatch):
 
     tools = wrap_tools_with_hitl([read_file, fake_mcp])
     by_name = {t.name: t for t in tools}
-    # read 原样（同对象）
-    assert by_name["read_file"] is read_file
+    # FS-SCOPE T2：read_file 也包装，便于敏感路径 hard_deny
+    assert by_name["read_file"] is not read_file
+    assert by_name["read_file"].name == "read_file"
     # mcp 被 StructuredTool 新包装
     assert by_name["mcp_call"] is not fake_mcp
     assert by_name["mcp_call"].name == "mcp_call"

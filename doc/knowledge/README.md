@@ -23,6 +23,7 @@
 | [验证环-本仓库落地.md](验证环-本仓库落地.md) | 业务合格 vs 工具成功 |
 | [HITL-DYN-本仓库落地.md](HITL-DYN-本仓库落地.md) | 动态/MCP 许可闸 |
 | [PLAN-CLF-本仓库落地.md](PLAN-CLF-本仓库落地.md) | 简单/复杂 hybrid 分流 |
+| [REASON-TASK-按任务类型定制reason.md](REASON-TASK-按任务类型定制reason.md) | 任务类型 → policy + 工具白名单 |
 | [QUERY-REWRITE-本仓库落地.md](QUERY-REWRITE-本仓库落地.md) | 入口提问整理 |
 | [CHUNK-AST-结构切块.md](CHUNK-AST-结构切块.md) | Python 按函数/类切块（vs 行窗） |
 | [CHUNK-ROUTE-切块分流.md](CHUNK-ROUTE-切块分流.md) | 按后缀分流切块（line/ast/auto；md 标题） |

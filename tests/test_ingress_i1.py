@@ -3,12 +3,32 @@
 from __future__ import annotations
 
 from app.runtime import cancel_registry as reg
-from app.runtime.ingress import prepare_hitl_resume, prepare_ingress
+from app.runtime.ingress import (
+    normalize_client_thread_id,
+    prepare_hitl_resume,
+    prepare_ingress,
+)
 
 
 def setup_function() -> None:
     """用例前清空取消表。"""
     reg.reset_cancel_registry_for_tests()
+
+
+def test_normalize_rejects_pending_placeholder():
+    """FE 占位符 (pending) 视为未传 thread_id。"""
+    assert normalize_client_thread_id(None) is None
+    assert normalize_client_thread_id("") is None
+    assert normalize_client_thread_id("(pending)") is None
+    assert normalize_client_thread_id("pending") is None
+    assert normalize_client_thread_id("  real-tid  ") == "real-tid"
+
+
+def test_prepare_pending_placeholder_creates_new_thread():
+    """传入 (pending) 时按新会话发号，不续聊脏 checkpoint。"""
+    ctx = prepare_ingress("hi", thread_id="(pending)", max_steps=3, resume=False)
+    assert ctx.thread_is_new is True
+    assert ctx.thread_id != "(pending)"
 
 
 def test_prepare_new_thread_clears_cancel_and_builds_fresh_input():

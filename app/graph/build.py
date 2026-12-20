@@ -12,6 +12,7 @@ from app.graph.nodes import (
     make_plan_clf_node,
     make_plan_node,
     make_query_rewrite_node,
+    make_task_clf_node,
     make_reason_node,
     make_replan_node,
     make_summarize_node,
@@ -23,37 +24,51 @@ from app.graph.nodes import (
     route_after_verify_task,
 )
 from app.graph.state import ManusState
+from app.routing.context import RouteContext
 from app.tools.loader import load_agent_tools
 
 
 def build_manus_graph(
-    model: BaseChatModel,
+    model: BaseChatModel | None,
     tools: list | None = None,
     *,
     checkpointer: Any | None = None,
+    route: RouteContext | None = None,
 ):
     """
     构建 Plan（可选）+ ReAct + 重规划 + 总结 + 结束落盘 图：
 
-        START → query_rewrite → plan_clf → (plan →)? reason ⇄ tools
+        START → query_rewrite → task_clf → plan_clf → (plan →)? reason ⇄ tools
               tools 失败且可重规划 → replan → reason
               终态 → verify_task → summarize → persist_run → END
               verify 失败 → reason
+
+    MULTI-AGENT-ROUTE：传 ``route`` 时各节点按「节点档位表 + 本次任务档位」取各自模型
+    （``model`` 可为 None）；不传时所有节点共用 ``model``（旧行为）。
     """
+    if route is None and model is None:
+        raise ValueError("build_manus_graph requires model or route")
+
+    def m(node: str) -> BaseChatModel:
+        """取某节点使用的模型：开路由走档位表，否则统一用 ``model``。"""
+        return route.model_for(node) if route is not None else model  # type: ignore[return-value]
+
     tool_list = tools if tools is not None else load_agent_tools()
     graph = StateGraph(ManusState)
-    graph.add_node("query_rewrite", make_query_rewrite_node(model))
-    graph.add_node("plan_clf", make_plan_clf_node(model))
-    graph.add_node("plan", make_plan_node(model))
-    graph.add_node("replan", make_replan_node(model))
-    graph.add_node("reason", make_reason_node(model, tool_list))
-    graph.add_node("tools", make_tools_node(tool_list, model))
+    graph.add_node("query_rewrite", make_query_rewrite_node(m("query_rewrite")))
+    graph.add_node("task_clf", make_task_clf_node())
+    graph.add_node("plan_clf", make_plan_clf_node(m("plan_clf")))
+    graph.add_node("plan", make_plan_node(m("plan")))
+    graph.add_node("replan", make_replan_node(m("replan")))
+    graph.add_node("reason", make_reason_node(m("reason"), tool_list))
+    graph.add_node("tools", make_tools_node(tool_list, m("tools")))
     graph.add_node("verify_task", make_verify_task_node())
-    graph.add_node("summarize", make_summarize_node(model))
-    graph.add_node("persist_run", make_persist_run_node(model))
+    graph.add_node("summarize", make_summarize_node(m("summarize")))
+    graph.add_node("persist_run", make_persist_run_node(m("persist_run")))
 
     graph.add_edge(START, "query_rewrite")
-    graph.add_edge("query_rewrite", "plan_clf")
+    graph.add_edge("query_rewrite", "task_clf")
+    graph.add_edge("task_clf", "plan_clf")
     graph.add_conditional_edges(
         "plan_clf",
         route_after_plan_clf,

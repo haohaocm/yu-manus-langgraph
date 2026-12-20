@@ -2,6 +2,27 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.20 — 2026-12-20
+
+多模型分级路由（本地 + 百炼 qwen + DeepSeek）；规则难度分类器；工程回归集与工具调用加固；Java 网关对接；长期记忆增强。
+
+### 新增 / 强化
+
+- **MULTI-AGENT-ROUTE**：难度档位表 + 节点档位表 + `TierInvoker` 路由调用器 + 每次调用统计（耗时 / token / 花费）；`run_manus(difficulty=)`，开关 `LLM_ROUTING_ENABLED`（默认关）；评测 low 失败升 mid、403 额度中止；真模型 12/12
+- **DIFF-CLF**：规则难度分类器 `app/routing/difficulty.py`，不传难度时自动判档并输出理由；12 题一致率 12/12
+- **DEEPSEEK-MODEL / CLOUD-MODEL / CLOUD-QWEN**：`LLM_PROFILE=cloud|local|deepseek|deepseek_pro`；百炼 qwen4-35b-a3b（流式思考 + Responses API）；DeepSeek `thinking.type`；`app/pricing.py` 分时单价与花费估算
+- **EVAL-ENG / TOOLCALL-ROBUST / VERIFY-GATE**：12 题工程回归集；漏出 tool_call 兜底、写 `.py` 语法守卫、覆盖删定义拒写；edit 收尾证据门禁
+- **REASON-TASK / FS-SCOPE / SUMMARIZE-TURN-SCOPE**：按任务类型定制推理与工具白名单；读可出工作根、敏感路径硬拒；总结只看本轮
+- **INT-1**：Java 网关同步 + SSE 转发、502/504 错误码、可选 `INGRESS_API_KEY`
+- **LONG-MEM**：中途记规则、子目录 `agent.md`、去重与冲突审计、只读合并 `AGENTS.md` / `CLAUDE.md`
+- **FE**：文件树类型图标、运行中可打草稿、`(pending)` 线程修复
+- **CTX-8K**：上下文估算 / 裁剪代码保留，默认关闭
+
+### 说明
+
+- 发布说明：[`doc/records/2026-12-20-今日收工与发布说明.md`](doc/records/2026-12-20-今日收工与发布说明.md)
+- 明日安排：[`doc/development/plans/2026-12-21-今日工作安排.md`](doc/development/plans/2026-12-21-今日工作安排.md)
+
 ## 1.12.14 — 2026-12-14
 
 外置向量库可选；工作区绝对路径问答；跨会话长期记忆 P0。

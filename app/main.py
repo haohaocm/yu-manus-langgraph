@@ -28,10 +28,12 @@ from app.manus import (
 from app.runtime.cancel_registry import active_run_id, is_cancelled, request_cancel
 from app.search.compare_demo import compare_bge_search
 from app.search.embed import EmbeddingError, get_embedder
+from app.api.ingress_auth import install_ingress_api_key_middleware
 from app.api.workspace import router as workspace_router
 from app.tasks.store import get_task_store
 
 app = FastAPI(title="yu-manus-langgraph", version=__version__)
+install_ingress_api_key_middleware(app)
 app.include_router(workspace_router)
 app.mount(
     "/static",

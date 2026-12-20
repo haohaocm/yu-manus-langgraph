@@ -6,7 +6,7 @@ from pathlib import Path
 
 from app.tools.path_sandbox import get_workspace_root
 
-# 工作根下的规则真源（用户指定名；行业别名 AGENTS.md 留待后续只读合并）
+# 工作根下的规则真源（用户指定名；AGENTS.md / CLAUDE.md 见 alias.py 只读合并）
 AGENT_MD_FILENAME = "agent.md"
 
 # 与 agent.md 分离的偏好真源（同工作根，避免占用 README）

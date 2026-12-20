@@ -36,7 +36,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping
 
-from app.tools.path_sandbox import PathSandboxError, resolve_safe
+from app.tools.path_sandbox import PathSandboxError, resolve_read_safe, resolve_safe
 
 
 class HitlDecision(str, Enum):
@@ -66,12 +66,9 @@ class HitlVerdict:
 # 工具名集合：按「意图」分组，而不是按实现文件
 # ---------------------------------------------------------------------------
 
-# 只读：不改磁盘、不跑任意命令 → 自动放行
+# 只读：不改磁盘、不跑任意命令 → 自动放行（路径三件套另走敏感硬拒）
 _READONLY_TOOLS = frozenset(
     {
-        "read_file",
-        "list_dir",
-        "grep",
         "workspace_info",
         "semantic_search",
         "explore_codebase",
@@ -79,6 +76,7 @@ _READONLY_TOOLS = frozenset(
         "mcp_tool_schema",
     }
 )
+_FS_READ_TOOLS = frozenset({"read_file", "list_dir", "grep"})
 
 # 写盘：一律人工确认（S0）
 _WRITE_TOOLS = frozenset({"write_file", "str_replace"})
@@ -364,6 +362,33 @@ def _classify_mcp_gateway(
     return _classify_by_args_and_schema(inner, nested, schema=schema, default_risk="mcp")
 
 
+def _classify_fs_read_tool(
+    tool_name: str,
+    path: str,
+    *,
+    workspace_root: Path | None = None,
+) -> HitlVerdict:
+    """
+    FS-SCOPE T2 方案 A：只读路径工具。
+
+    根内/根外普通路径 ``allow_auto``；敏感黑名单或非法路径 ``hard_deny``。
+    不因「工作根外」要求人工批准。
+    """
+    try:
+        resolve_read_safe(path or ".", root=workspace_root)
+    except PathSandboxError as exc:
+        return HitlVerdict(
+            decision=HitlDecision.HARD_DENY,
+            reason=f"{tool_name}: {exc}",
+            risk="blocked",
+        )
+    return HitlVerdict(
+        decision=HitlDecision.ALLOW_AUTO,
+        reason=f"{tool_name} read path allowed; auto-run (FS-SCOPE A)",
+        risk="none",
+    )
+
+
 def _classify_write_tool(
     tool_name: str,
     path: str,
@@ -509,6 +534,14 @@ def classify_tool_call(
             decision=HitlDecision.HARD_DENY,
             reason="empty tool name",
             risk="blocked",
+        )
+
+    # --- 路径只读三件套：方案 A，普通路径自动；敏感/非法路径硬拒 ---
+    if name in _FS_READ_TOOLS:
+        return _classify_fs_read_tool(
+            name,
+            str(args.get("path") or "."),
+            workspace_root=workspace_root,
         )
 
     # --- 只读 / 控制类：自动 ---

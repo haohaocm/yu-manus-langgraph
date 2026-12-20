@@ -31,6 +31,7 @@ SHORT_TERM_KEYS: frozenset[str] = frozenset(
         "last_eval",
         "plan_acceptance",
         "last_task_verify",
+        "edit_gate_blocks",
         "plan_verify_files",
         "explore_last_report",
         "query_rewrite_text",
@@ -43,6 +44,9 @@ SHORT_TERM_KEYS: frozenset[str] = frozenset(
         "plan_clf_reason",
         "plan_clf_source",
         "plan_clf_confidence",
+        "task_type",
+        "task_type_reason",
+        "task_type_source",
     }
 )
 
@@ -73,6 +77,7 @@ def short_term_reset_values(*, run_id: str = "") -> dict[str, Any]:
         "last_eval": {},
         "plan_acceptance": [],
         "last_task_verify": {},
+        "edit_gate_blocks": 0,
         "plan_verify_files": [],
         "explore_last_report": {},
         "query_rewrite_text": "",
@@ -85,4 +90,7 @@ def short_term_reset_values(*, run_id: str = "") -> dict[str, Any]:
         "plan_clf_reason": "",
         "plan_clf_source": "",
         "plan_clf_confidence": "",
+        "task_type": "general",
+        "task_type_reason": "",
+        "task_type_source": "",
     }

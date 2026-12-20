@@ -9,6 +9,9 @@ def test_readonly_allow_auto():
         args = {} if name == "workspace_info" else {"path": "a.txt"}
         v = classify_tool_call(name, args)
         assert v.decision == HitlDecision.ALLOW_AUTO, name
+    # 方案 A：普通读路径仍自动；敏感路径硬拒见 test_fs_scope
+    v_read = classify_tool_call("read_file", {"path": "a.txt"})
+    assert v_read.decision == HitlDecision.ALLOW_AUTO
 
 
 def test_write_tools_need_approve_when_trust_off():

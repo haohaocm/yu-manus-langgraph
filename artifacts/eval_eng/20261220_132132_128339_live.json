@@ -1,0 +1,136 @@
+{
+  "run_at": "2026-12-20 13:21:32",
+  "mode": "live",
+  "repeat": 1,
+  "llm_profile": "cloud",
+  "model": "qwen4-35b-a3b",
+  "summary": {
+    "runs_total": 1,
+    "runs_passed": 1,
+    "run_pass_rate": 1.0,
+    "tasks_total": 1,
+    "tasks_pass_at_k": 1,
+    "task_pass_rate": 1.0,
+    "avg_steps": 6.0,
+    "avg_tool_calls": 10.0,
+    "leaked_tool_call_runs": 0,
+    "truncated_runs": 0,
+    "syntax_rejected_total": 0,
+    "defs_rejected_total": 0,
+    "edit_gate_blocks_total": 0,
+    "edit_gate_blocked_runs": 0,
+    "max_prompt_tokens": 5592,
+    "max_est_prompt_tokens": 5204,
+    "context_trims_total": 0,
+    "context_trimmed_runs": 0,
+    "max_est_ratio": 1.078,
+    "input_tokens_total": 29690,
+    "cached_input_tokens_total": 11008,
+    "output_tokens_total": 1370,
+    "reasoning_tokens_total": 389,
+    "fallback_runs": 0,
+    "by_difficulty": {
+      "medium": {
+        "tasks": 1,
+        "pass_at_k": 1
+      }
+    },
+    "failure_counts": {},
+    "per_task": {
+      "add_function_with_tests": {
+        "difficulty": "medium",
+        "category": "feature",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      }
+    },
+    "cost_cny": {
+      "total_cny": 0.010981,
+      "uncached_input_cny": 0.007473,
+      "cached_input_cny": 0.00022,
+      "output_cny": 0.003288,
+      "cache_hit_rate": 0.3708
+    }
+  },
+  "results": [
+    {
+      "task_id": "add_function_with_tests",
+      "difficulty": "medium",
+      "category": "feature",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "已在 textutils.py 新增 slugify(text)（小写去首尾空白 → 连续非字母数字字符合并为单个 '-' → 去首尾连字符，空/纯符号返回 ''），并新建 tests/test_slugify.py 覆盖示例用例、边界（空串、纯符号、首尾连字符、幂等性）等。运行 `python -m pytest -q` 结果：16 passed，全部通过。",
+      "answer": "已完成。\n\n**1. `textutils.py` 新增 `slugify(text)`**\n\n实现逻辑按规则依次处理：\n- 先 `strip()` 去首尾空白并转小写；\n- 用正则把所有连续的「非字母数字字符」（`[^a-z0-9]+`，含空格、标点、点号等）替换为单个 `-`；\n- 最后 `strip('-')` 去掉首尾连字符，因此空字符串或纯符号输入自然返回 `''`。\n\n示例验证：`'Hello, World!'` → `'hello-world'`；`'  Python 3.12  Release '` → `'python-3-12-release'`；`'a--b'` → `'a-b'`。\n\n**2. 新建 `tests/test_slugify.py`**\n\n覆盖三类用例：\n- 题目给出的三个示例；\n- 边界情况：空字符串、纯符号（如 `'!!!'`、`'...'`）、首尾已有连字符的输入、大小写与多空格混合、幂等性（对结果再 slugify 不变）；\n- 与原有 `title_case` 测试互不影响。\n\n**3. 自检结果**\n\n```\npython -m pytest -q\n................                                                         [100%]\n16 passed in 0.03s\n```\n\n16 条测试全部通过（含原有 `test_textutils.py` 与新增的 slugify 用例），无失败、无报错。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\add_function_with_tests__icv18yd",
+      "metrics": {
+        "steps": 6,
+        "tool_calls_total": 10,
+        "tool_calls": {
+          "read_file": 3,
+          "list_dir": 3,
+          "str_replace": 1,
+          "write_file": 1,
+          "run_shell": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "max_prompt_tokens": 5592,
+        "max_est_prompt_tokens": 5204,
+        "context_trims": 0,
+        "est_ratio": 1.078,
+        "input_tokens_total": 29690,
+        "cached_input_tokens_total": 11008,
+        "output_tokens_total": 1370,
+        "reasoning_tokens_total": 389,
+        "elapsed_s": 31.7
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "required_files",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "agent_tests",
+            "passed": true,
+            "detail": "rc=0\n...............                                                          [100%]\n15 passed in 0.05s"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n........                                                                 [100%]\n8 passed in 0.01s"
+          }
+        ],
+        "changed_files": [
+          "tests/test_slugify.py",
+          "textutils.py"
+        ]
+      },
+      "failure_category": ""
+    }
+  ],
+  "compare": {
+    "prev_file": "20261219_211201_579284_live.json",
+    "common_tasks": 1,
+    "task_pass_rate_delta": 0.583,
+    "run_pass_rate_delta": 0.75,
+    "avg_steps_delta": -2.0,
+    "regressed": [],
+    "fixed": [
+      "add_function_with_tests"
+    ]
+  }
+}

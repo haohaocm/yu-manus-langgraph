@@ -286,7 +286,22 @@ body {
 }
 .tree-item:hover { background: var(--bg-soft); }
 .tree-item.active { background: var(--accent-soft); }
-.tree-item .ico { color: var(--muted); width: 1rem; flex-shrink: 0; }
+.tree-item .ico {
+  color: var(--muted); width: 1rem; height: 1rem; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.tree-item .ico svg { width: 14px; height: 14px; }
+.tree-item .ico-dir { color: #d4a017; }
+.tree-item .ico-up { color: var(--muted); }
+.tree-item .ico-py { color: #3572a5; }
+.tree-item .ico-js { color: #c9a400; }
+.tree-item .ico-ts { color: #3178c6; }
+.tree-item .ico-md { color: #0f8a7e; }
+.tree-item .ico-json { color: #b8682a; }
+.tree-item .ico-web { color: #e34c26; }
+.tree-item .ico-text { color: #6b7280; }
+.tree-item .ico-img { color: #8e44ad; }
+.tree-item .ico-file { color: #9aa0a6; }
 .tree-empty { padding: 0.65rem; color: var(--muted); font-size: 0.75rem; }
 .editor-pane { display: flex; flex-direction: column; min-height: 0; }
 .editor-path {

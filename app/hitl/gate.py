@@ -25,9 +25,6 @@ from app.hitl.policy import HitlDecision
 # 这些工具策略恒为 allow_auto，跳过包装以减少开销（仍可被直接调用）
 _HITL_SKIP_WRAP_NAMES = frozenset(
     {
-        "read_file",
-        "list_dir",
-        "grep",
         "workspace_info",
         "semantic_search",
         "explore_codebase",
@@ -60,8 +57,9 @@ def should_wrap_tool_for_hitl(tool_name: str) -> bool:
     """
     是否应对该工具套 HITL 包装。
 
-    跳过已知只读/控制类；其余（写、shell、mcp_call*、未知动态名）都包，
-    具体放行/要批/硬拒由 ``classify_tool_call`` 在调用时决定。
+    跳过 workspace_info 等恒自动工具；``read_file`` / ``list_dir`` / ``grep``
+    也包装，以便敏感路径 ``hard_deny``（方案 A：根外普通读仍自动）。
+    其余（写、shell、mcp_call*、未知动态名）都包。
     """
     name = (tool_name or "").strip()
     if not name:

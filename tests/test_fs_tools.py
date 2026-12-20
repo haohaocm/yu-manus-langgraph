@@ -12,6 +12,7 @@ from app.tools.fs_tools import (
     read_file_text,
 )
 from app.tools.loader import load_agent_tools
+from app.tools.path_sandbox import project_root
 
 
 def test_list_dir_and_read_file_happy_path(tmp_path: Path):
@@ -34,7 +35,8 @@ def test_list_dir_and_read_file_happy_path(tmp_path: Path):
 
 
 def test_list_dir_rejects_escape_and_missing(tmp_path: Path):
-    out = list_dir_entries("../outside", root=tmp_path)
+    locked = Settings(workspace_root=str(tmp_path), fs_scope_read_enabled=False)
+    out = list_dir_entries("../outside", root=tmp_path, settings=locked)
     assert out.startswith("error:")
     assert "escapes" in out
 
@@ -44,8 +46,9 @@ def test_list_dir_rejects_escape_and_missing(tmp_path: Path):
 
 def test_read_file_rejects_dir_and_escape(tmp_path: Path):
     (tmp_path / "d").mkdir()
+    locked = Settings(workspace_root=str(tmp_path), fs_scope_read_enabled=False)
     assert "not a file" in read_file_text("d", root=tmp_path)
-    assert "escapes" in read_file_text("../x", root=tmp_path)
+    assert "escapes" in read_file_text("../x", root=tmp_path, settings=locked)
 
 
 def test_read_file_truncates_by_limit(tmp_path: Path):
@@ -75,18 +78,24 @@ def test_grep_no_match_and_bad_regex_and_escape(tmp_path: Path):
     (tmp_path / "f.txt").write_text("abc\n", encoding="utf-8")
     assert "no matches" in grep_text("zzz", ".", root=tmp_path)
     assert "invalid regex" in grep_text("[", ".", root=tmp_path)
-    assert "escapes" in grep_text("a", "../x", root=tmp_path)
+    locked = Settings(workspace_root=str(tmp_path), fs_scope_read_enabled=False)
+    assert "escapes" in grep_text("a", "../x", root=tmp_path, settings=locked)
 
 
 def test_tool_wrappers_three_tools_on_real_workspace():
-    listing = list_dir.invoke({"path": "tests"})
+    tests_dir = project_root() / "tests"
+    listing = list_dir.invoke({"path": str(tests_dir)})
     assert "error:" not in listing
     assert "test_fs_tools.py" in listing
 
-    snippet = read_file.invoke({"path": "tests/test_fs_tools.py", "offset": 1, "limit": 8})
+    snippet = read_file.invoke(
+        {"path": str(tests_dir / "test_fs_tools.py"), "offset": 1, "limit": 8}
+    )
     assert "list_dir" in snippet or "CE-2" in snippet
 
-    hits = grep.invoke({"pattern": "def test_grep_finds", "path": "tests", "glob": "*.py"})
+    hits = grep.invoke(
+        {"pattern": "def test_grep_finds", "path": str(tests_dir), "glob": "*.py"}
+    )
     assert "error:" not in hits
     assert "test_fs_tools.py" in hits
 

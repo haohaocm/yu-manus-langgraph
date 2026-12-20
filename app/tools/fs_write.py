@@ -3,10 +3,13 @@
 - S1 纯函数：``write_text_safe``（整文件覆盖）、``str_replace_safe``（局部替换）
 - S2 Agent 工具：``write_file`` / ``str_replace``（薄包装，走 Settings 默认备份/上限）
 - 路径一律经 ``resolve_safe``；超大 / 含 NUL 拒绝
+- ``.py`` 写前守卫：语法不合法拒写；``write_file`` 覆盖删掉原有顶层 def/class 拒写
 """
 
 from __future__ import annotations
 
+import ast
+import difflib
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -70,6 +73,111 @@ def _reject_content(content: str, *, max_bytes: int) -> str | None:
     return None
 
 
+def _flag(settings: Settings | None, name: str, default: bool = True) -> bool:
+    """读取布尔开关（未显式传 settings 时用全局配置）。"""
+    s = settings or get_settings()
+    return bool(getattr(s, name, default))
+
+
+def _python_syntax_error(path: str, text: str) -> str | None:
+    """
+    对 Python 源码做 ``ast.parse``；合法返回 None，否则返回 error 文案（含行号、出错行）。
+
+    出错行里有字面量 ``\\n`` 时追加提示：多半是 JSON 参数多转义了一层。
+    """
+    try:
+        ast.parse(text)
+        return None
+    except SyntaxError as exc:
+        lines = text.splitlines()
+        lineno = exc.lineno or 0
+        bad = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+        msg = (
+            f"error: python syntax error in {path} line {lineno}: {exc.msg}; "
+            f"offending line: {bad[:200]!r}; file left unchanged"
+        )
+        if "\\n" in bad:
+            msg += (
+                "; hint: the line contains a literal backslash-n — the JSON argument was "
+                "probably double-escaped; use a single \\n escape for newlines"
+            )
+        return msg
+
+
+def _top_level_defs(text: str) -> set[str] | None:
+    """返回模块顶层函数/类名；源码本身不合法时返回 None（不做比较）。"""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+
+
+def _python_write_guard(
+    path: str,
+    target: Path,
+    new_text: str,
+    old_text: str | None,
+    *,
+    settings: Settings | None,
+    check_removed_defs: bool,
+    allow_if_old_broken: bool,
+) -> str | None:
+    """
+    ``.py`` 写入前守卫；通过返回 None，否则返回 error 文案（调用方据此拒写）。
+
+    - 语法检查：新内容不合法则拒写；``allow_if_old_broken`` 时若原文件本来就不合法则放行
+      （``str_replace`` 分步修复一个坏文件时，中间状态可能仍不合法）
+    - 删定义检查（``check_removed_defs``，用于 ``write_file`` 覆盖）：原有顶层 def/class 消失则拒写
+    """
+    if target.suffix != ".py":
+        return None
+    if _flag(settings, "write_py_syntax_check"):
+        err = _python_syntax_error(path, new_text)
+        old_broken = old_text is not None and _top_level_defs(old_text) is None
+        if err and not (allow_if_old_broken and old_broken):
+            return err
+    if check_removed_defs and old_text is not None and _flag(settings, "write_guard_removed_defs"):
+        old_defs = _top_level_defs(old_text)
+        new_defs = _top_level_defs(new_text)
+        if old_defs is not None and new_defs is not None:
+            removed = sorted(old_defs - new_defs)
+            if removed:
+                return (
+                    f"error: write_file would remove existing definitions {removed} from {path}; "
+                    "write_file replaces the whole file. To add or change code use str_replace, "
+                    "or include those definitions in content; file left unchanged"
+                )
+    return None
+
+
+def _closest_line(old: str, text: str) -> tuple[int, str] | None:
+    """
+    在全文中找与 ``old`` 首个非空行最接近的一行。
+
+    返回 ``(行号, 原文行)``；没有非空目标行、文件为空或相似度过低时返回 None。
+    比较时忽略首尾空白，但返回的仍是文件里的原始行，方便模型逐字复制缩进。
+    """
+    target = next((line.strip() for line in old.splitlines() if line.strip()), "")
+    if not target:
+        return None
+    best: tuple[float, int, str] | None = None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        candidate = line.strip()
+        if not candidate:
+            continue
+        ratio = difflib.SequenceMatcher(None, target, candidate).ratio()
+        if best is None or ratio > best[0]:
+            best = (ratio, lineno, line)
+    if best is None or best[0] < 0.45:
+        return None
+    return best[1], best[2]
+
+
 def _backup_path(target: Path) -> Path:
     return target.with_name(target.name + _BAK_SUFFIX)
 
@@ -113,6 +221,24 @@ def write_text_safe(
     with locked_write([target], settings=settings):
         if target.exists() and target.is_dir():
             return f"error: path is a directory: {path}"
+
+        old_text: str | None = None
+        if target.is_file():
+            try:
+                old_text = target.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                old_text = None
+        guard = _python_write_guard(
+            path,
+            target,
+            content,
+            old_text,
+            settings=settings,
+            check_removed_defs=True,
+            allow_if_old_broken=False,
+        )
+        if guard:
+            return guard
 
         do_bak = _backup_enabled(settings, backup)
         try:
@@ -177,7 +303,16 @@ def str_replace_safe(
 
         count = text.count(old)
         if count == 0:
-            return f"error: old text not found in {path}"
+            msg = (
+                f"error: old text not found in {path}; "
+                "call read_file first and copy old verbatim from its output, "
+                "including indentation and line breaks"
+            )
+            closest = _closest_line(old, text)
+            if closest is not None:
+                lineno, line = closest
+                msg += f"; closest line {lineno}: {line[:200]!r}"
+            return msg
         if not replace_all and count > 1:
             return (
                 f"error: old text found {count} times in {path}; "
@@ -189,6 +324,17 @@ def str_replace_safe(
         bad = _reject_content(updated, max_bytes=limit)
         if bad:
             return bad
+        guard = _python_write_guard(
+            path,
+            target,
+            updated,
+            text,
+            settings=settings,
+            check_removed_defs=False,
+            allow_if_old_broken=True,
+        )
+        if guard:
+            return guard
 
         do_bak = _backup_enabled(settings, backup)
         try:
@@ -208,22 +354,34 @@ def str_replace_safe(
 
 @tool
 def write_file(path: str, content: str) -> str:
-    """Create or overwrite a UTF-8 text file inside the workspace root (full-file write).
+    """Create a new UTF-8 text file, or REPLACE an existing file entirely (full-file write).
+
+    WARNING: the whole file becomes exactly `content`; anything not included in `content`
+    is deleted. To add a function or change part of an existing file, use `str_replace`
+    instead. Only overwrite an existing file after reading it with `read_file` this run.
+    For `.py` files the write is rejected (file unchanged) if `content` is not valid Python
+    or drops existing top-level functions/classes.
 
     Args:
         path: Relative path from workspace root.
-        content: Full new file contents (UTF-8 text; no NUL bytes).
+        content: Full new file contents (UTF-8 text; no NUL bytes). Use real newlines
+            (a single `\\n` escape in JSON), never a double-escaped `\\\\n`.
     """
     return write_text_safe(path, content)
 
 
 @tool
 def str_replace(path: str, old: str, new: str, replace_all: bool = False) -> str:
-    """Replace text in an existing UTF-8 file inside the workspace root.
+    """Replace text in an existing UTF-8 file inside the workspace root (partial edit).
+
+    Preferred way to modify or extend an existing file: to add a function, anchor `old`
+    on an existing line and put that line plus the new code in `new`.
+    For `.py` files the edit is rejected (file unchanged) if it would make the file invalid Python.
 
     Args:
         path: Relative path from workspace root.
-        old: Exact substring to find (must be non-empty).
+        old: Exact substring to find (must be non-empty), copied verbatim from `read_file`
+            output including indentation and line breaks.
         new: Replacement substring.
         replace_all: If false (default), old must occur exactly once; if true, replace all.
     """

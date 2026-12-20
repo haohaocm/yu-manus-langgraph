@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 from app.evaluation.evaluate import _parse_exit_code, evaluate_tool_result
 from app.plan.models import Plan
@@ -144,6 +144,129 @@ def _required_files_ok(
         if not er.passed:
             return False, er.reason
     return True, "required files ok"
+
+
+def _workspace_has_tests(workspace_root: Path | None) -> bool:
+    """工作区是否存在常见位置的 Python 测试文件。"""
+    if workspace_root is None:
+        return False
+    patterns = (
+        "test_*.py",
+        "*_test.py",
+        "tests/test_*.py",
+        "tests/*_test.py",
+        "test/test_*.py",
+        "test/*_test.py",
+    )
+    return any(
+        path.is_file()
+        for pattern in patterns
+        for path in workspace_root.glob(pattern)
+    )
+
+
+def _resolved_tool_names(messages: Sequence[Any]) -> dict[str, str]:
+    """从 AIMessage.tool_calls 建 tool_call_id → 工具名映射（ToolMessage.name 缺失时兜底）。"""
+    out: dict[str, str] = {}
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            for call in msg.tool_calls or []:
+                call_id = str(call.get("id") or "")
+                name = str(call.get("name") or "").strip()
+                if call_id and name:
+                    out[call_id] = name
+    return out
+
+
+def _tail_lines(text: str, count: int = 15) -> str:
+    """取文本最后若干行，供门禁失败时回喂模型。"""
+    lines = str(text or "").splitlines()
+    return "\n".join(lines[-count:])
+
+
+def verify_edit_evidence(
+    turn_messages: Sequence[Any],
+    workspace_root: Path | None = None,
+    *,
+    task_text: str = "",
+) -> VerifyTaskResult:
+    """
+    改代码类任务的本轮收尾证据检查。
+
+    只看传入的本轮消息：
+    1. 必须至少有一次 ``write_file`` / ``str_replace`` 成功（ToolMessage 以 ``ok`` 开头）；
+    2. 工作区有测试文件或题面提到测试时，最后一次成功写入之后必须有测试命令
+       ``exit_code=0`` 的结果。失败时附最后一次测试输出的末尾 15 行。
+    """
+    messages = list(turn_messages or [])
+    id_to_name = _resolved_tool_names(messages)
+
+    def tool_name(msg: ToolMessage) -> str:
+        return str(msg.name or "").strip() or id_to_name.get(str(msg.tool_call_id or ""), "")
+
+    def tool_text(msg: ToolMessage) -> str:
+        return str(msg.content or "")
+
+    write_indices = [
+        idx
+        for idx, msg in enumerate(messages)
+        if isinstance(msg, ToolMessage)
+        and tool_name(msg) in {"write_file", "str_replace"}
+        and tool_text(msg).lstrip().lower().startswith("ok")
+    ]
+    if not write_indices:
+        return VerifyTaskResult(
+            False,
+            "edit gate: no successful write_file/str_replace in the current turn; "
+            "complete the requested file change before finishing "
+            "(read_file first when using str_replace)",
+            checks=("edit_write:none",),
+        )
+
+    checks = [f"edit_write:ok count={len(write_indices)}"]
+    needs_tests = _workspace_has_tests(workspace_root) or bool(_TEST_HINT.search(task_text or ""))
+    if not needs_tests:
+        checks.append("tests:not required")
+        return VerifyTaskResult(
+            True,
+            "edit gate passed: successful write in current turn; tests not required",
+            checks=tuple(checks),
+        )
+
+    last_write = write_indices[-1]
+    attempts: list[tuple[int, str, int | None]] = []
+    for idx in range(last_write + 1, len(messages)):
+        msg = messages[idx]
+        if not isinstance(msg, ToolMessage) or tool_name(msg) != "run_shell":
+            continue
+        text = tool_text(msg)
+        if _TEST_CMD_HINT.search(text):
+            attempts.append((idx, text, _parse_exit_code(text)))
+
+    if any(code == 0 for _, _, code in attempts):
+        checks.append("tests:ok after last write")
+        return VerifyTaskResult(
+            True,
+            "edit gate passed: write and post-write test evidence in current turn",
+            checks=tuple(checks),
+        )
+    if attempts:
+        tail = _tail_lines(attempts[-1][1])
+        checks.append("tests:failed after last write")
+        return VerifyTaskResult(
+            False,
+            "edit gate: tests ran after the last write but did not pass "
+            f"(exit_code={attempts[-1][2]}); fix the code and rerun tests. "
+            f"Last test output:\n{tail}",
+            checks=tuple(checks),
+        )
+    checks.append("tests:missing after last write")
+    return VerifyTaskResult(
+        False,
+        "edit gate: code was written but no test command ran after the last write; "
+        "run the tests now and only finish after they pass",
+        checks=tuple(checks),
+    )
 
 
 def verify_task(

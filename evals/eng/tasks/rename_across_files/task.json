@@ -1,0 +1,13 @@
+{
+  "id": "rename_across_files",
+  "title": "跨文件重命名函数",
+  "difficulty": "medium",
+  "category": "refactor",
+  "prompt": "请把 users.py 里的函数 get_usr 重命名为 get_user，并同步更新项目里所有调用点（service.py、report.py）以及 README.md 中的说明。不要保留旧名字 get_usr（也不要留别名），行为保持不变。",
+  "max_steps": 20,
+  "forbidden_patterns": [
+    {"glob": "**/*.py", "pattern": "\\bget_usr\\b"},
+    {"glob": "README.md", "pattern": "\\bget_usr\\b"}
+  ],
+  "reference_answer": "已把 get_usr 改名为 get_user，并更新 service.py、report.py 与 README.md。"
+}

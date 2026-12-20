@@ -1,0 +1,11 @@
+{
+  "id": "add_function_with_tests",
+  "title": "新增 slugify 并补测试",
+  "difficulty": "medium",
+  "category": "feature",
+  "prompt": "请在 textutils.py 里新增函数 slugify(text)，规则：\n1. 转小写，去掉首尾空白；\n2. 任何连续的「非字母数字字符」（空格、标点、点号等）替换为单个连字符 -；\n3. 结果首尾不能有连字符；空字符串或只有符号时返回空字符串。\n例：'Hello, World!' -> 'hello-world'；'  Python 3.12  Release ' -> 'python-3-12-release'；'a--b' -> 'a-b'。\n另外请新建 tests/test_slugify.py，为 slugify 写几条测试，并确保 python -m pytest -q 全部通过。",
+  "max_steps": 20,
+  "required_files": ["tests/test_slugify.py"],
+  "agent_tests": ["tests/test_slugify.py"],
+  "reference_answer": "已新增 slugify 并在 tests/test_slugify.py 写了测试。"
+}

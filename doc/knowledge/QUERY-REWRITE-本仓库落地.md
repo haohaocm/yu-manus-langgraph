@@ -31,7 +31,7 @@
 ## 3. 图位置
 
 ```text
-START → query_rewrite → plan_clf → (plan →)? reason ⇄ tools …
+START → query_rewrite → task_clf → plan_clf → (plan →)? reason ⇄ tools …
 ```
 
 - state：`query_rewrite_text/need_clarify/clarify_question/source/reason/confidence`

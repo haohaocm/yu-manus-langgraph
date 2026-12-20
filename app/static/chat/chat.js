@@ -8,8 +8,35 @@
   const SESS_KEY = "yu_manus_chat_sessions_v1";
   const CUR_KEY = "yu_manus_chat_current_thread";
   const IDE_KEY = "yu_manus_ide_open";
+  /** 仅 UI 用：发消息时尚无 UUID；禁止写入 localStorage / 禁止当 thread_id 续聊 */
+  const THREAD_PLACEHOLDER = "(pending)";
   const THINK_LINE_MAX = 220;
   const THINK_LINES_CAP = 80;
+  const INPUT_PLACEHOLDER_IDLE = "发消息或创建任务…";
+  const INPUT_PLACEHOLDER_RUNNING = "任务执行中，可先输入，结束后发送";
+
+  /** 文件树图标：按扩展名归类，类名 ico-<类型> 决定颜色。 */
+  const FILE_ICON_TYPES = {
+    py: "py",
+    js: "js", mjs: "js", cjs: "js", jsx: "js",
+    ts: "ts", tsx: "ts",
+    md: "md", markdown: "md",
+    json: "json", jsonl: "json",
+    html: "web", htm: "web", css: "web",
+    txt: "text", log: "text", csv: "text",
+    png: "img", jpg: "img", jpeg: "img", gif: "img", svg: "img", webp: "img", ico: "img",
+  };
+  const SVG_FOLDER =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3h4.2l1.6 1.6h7.2v8.9h-13z" fill="currentColor"/></svg>';
+  const SVG_FILE =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '<path d="M9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '<path d="M5.5 8.5h5M5.5 11h5" stroke="currentColor" stroke-width="1.1"/></svg>';
+  const SVG_IMAGE =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/>' +
+    '<circle cx="5.5" cy="6" r="1.3" fill="currentColor"/><path d="M2.5 12.5l4-4 3 3 2-2 2.5 3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
+  const SVG_UP =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
   const el = {
     app: document.getElementById("app"),
@@ -44,7 +71,17 @@
 
   let es = null;
   let currentRunId = "";
+  /** 是否为可续聊的真实 thread_id（排除空串与占位符）。 */
+  function isRealThreadId(tid) {
+    const s = String(tid == null ? "" : tid).trim();
+    if (!s) return false;
+    const low = s.toLowerCase();
+    if (low === THREAD_PLACEHOLDER || low === "pending") return false;
+    return true;
+  }
+
   let currentThread = localStorage.getItem(CUR_KEY) || "";
+  if (!isRealThreadId(currentThread)) currentThread = "";
   /** @type {{ wrap: HTMLElement, think: HTMLDetailsElement, body: HTMLElement, answer: HTMLElement, steps: number } | null} */
   let turn = null;
   let running = false;
@@ -80,15 +117,27 @@
   }
 
   function upsertSession(tid, preview) {
-    if (!tid) return;
-    const list = loadSessions().filter((s) => s.id !== tid);
+    // 禁止把占位符写进会话列表，否则会被当成可续聊 thread
+    if (!isRealThreadId(tid)) return;
+    const list = loadSessions()
+      .filter((s) => isRealThreadId(s.id) && s.id !== tid);
     list.unshift({ id: tid, preview: (preview || "").slice(0, 80), updatedAt: Date.now() });
     saveSessions(list);
     renderSessions();
   }
 
+  /** 清理历史污染：去掉 localStorage 里的 (pending) 伪会话。 */
+  function scrubInvalidSessions() {
+    const cleaned = loadSessions().filter((s) => isRealThreadId(s && s.id));
+    saveSessions(cleaned);
+    if (!isRealThreadId(currentThread)) {
+      currentThread = "";
+      localStorage.removeItem(CUR_KEY);
+    }
+  }
+
   function renderSessions() {
-    const list = loadSessions();
+    const list = loadSessions().filter((s) => isRealThreadId(s.id));
     el.sessionList.innerHTML = "";
     if (!list.length) {
       el.sessionList.innerHTML = '<div class="sess-empty">暂无会话</div>';
@@ -115,7 +164,7 @@
   }
 
   function setThread(tid) {
-    currentThread = tid || "";
+    currentThread = isRealThreadId(tid) ? String(tid).trim() : "";
     if (currentThread) localStorage.setItem(CUR_KEY, currentThread);
     else localStorage.removeItem(CUR_KEY);
     el.tidLabel.textContent = currentThread || "—";
@@ -359,11 +408,15 @@
     }
   }
 
+  /**
+   * 切换运行态：发送按钮随运行禁用，停止按钮相反。
+   * 输入框不锁，运行中可先打草稿；sendMessage 遇 running 直接返回且不清空输入。
+   */
   function setRunning(on) {
     running = on;
     el.btnSend.disabled = on;
     el.btnStop.disabled = !on;
-    el.input.disabled = on;
+    el.input.placeholder = on ? INPUT_PLACEHOLDER_RUNNING : INPUT_PLACEHOLDER_IDLE;
   }
 
   function devLog(obj) {
@@ -406,6 +459,9 @@
 
     if (t === "start") {
       setStatus("running", "运行中");
+      if (isRealThreadId(data.thread_id)) {
+        upsertSession(data.thread_id, el.timeline.querySelector(".msg.user:last-of-type")?.textContent || "新对话");
+      }
       appendThinkLine("开始运行", data.run_id ? "run " + String(data.run_id).slice(0, 8) : "");
       return;
     }
@@ -515,11 +571,12 @@
     if (!text || running) return;
     el.input.value = "";
     appendUser(text);
-    upsertSession(currentThread || "(pending)", text);
+    // 尚无真实 thread 时不写侧栏；等 SSE start 带回 UUID 再 upsert
+    if (isRealThreadId(currentThread)) upsertSession(currentThread, text);
     const q = new URLSearchParams();
     q.set("message", text);
     q.set("max_steps", String(el.maxSteps.value || 12));
-    if (currentThread) q.set("thread_id", currentThread);
+    if (isRealThreadId(currentThread)) q.set("thread_id", currentThread);
     setStatus("running", "运行中");
     startStream("/agent/stream?" + q.toString());
   }
@@ -586,6 +643,12 @@
 
   function switchThread(tid) {
     if (running) return;
+    if (!isRealThreadId(tid)) {
+      appendThinkLine("无效会话", "已忽略占位 thread_id " + THREAD_PLACEHOLDER);
+      scrubInvalidSessions();
+      renderSessions();
+      return;
+    }
     setThread(tid);
     el.timeline.innerHTML =
       '<div class="empty"><p>已切换到会话 <code>' +
@@ -673,6 +736,21 @@
     return monacoEditor.getValue();
   }
 
+  /**
+   * 返回文件树条目的图标 HTML（span.ico + 内联 SVG）。
+   * @param {{ kind?: string, name?: string } | "up"} entry 目录/文件条目，或 "up" 表示返回上级
+   */
+  function fileIcon(entry) {
+    if (entry === "up") return '<span class="ico ico-up">' + SVG_UP + "</span>";
+    if (entry.kind === "dir") return '<span class="ico ico-dir">' + SVG_FOLDER + "</span>";
+    const name = String(entry.name || "");
+    const dot = name.lastIndexOf(".");
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+    const type = FILE_ICON_TYPES[ext] || "file";
+    const svg = type === "img" ? SVG_IMAGE : SVG_FILE;
+    return '<span class="ico ico-' + type + '">' + svg + "</span>";
+  }
+
   async function refreshTree(path) {
     const p = path == null ? treePath : path;
     treePath = p || ".";
@@ -690,7 +768,7 @@
         const up = document.createElement("button");
         up.type = "button";
         up.className = "tree-item";
-        up.innerHTML = '<span class="ico">‥</span><span>..</span>';
+        up.innerHTML = fileIcon("up") + "<span>..</span>";
         up.onclick = () => {
           const parts = treePath.split("/").filter(Boolean);
           parts.pop();
@@ -702,12 +780,7 @@
         const b = document.createElement("button");
         b.type = "button";
         b.className = "tree-item" + (e.path === openFilePath ? " active" : "");
-        b.innerHTML =
-          '<span class="ico">' +
-          (e.kind === "dir" ? "[D]" : "[F]") +
-          "</span><span>" +
-          esc(e.name) +
-          "</span>";
+        b.innerHTML = fileIcon(e) + "<span>" + esc(e.name) + "</span>";
         b.onclick = () => {
           if (e.kind === "dir") refreshTree(e.path);
           else openWorkspacePath(e.path);
@@ -808,6 +881,7 @@
   window.openWorkspacePath = openWorkspacePath;
 
   bindExamples();
+  scrubInvalidSessions();
   setThread(currentThread);
   renderSessions();
   if (currentThread) setStatus("idle", "续聊就绪");

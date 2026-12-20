@@ -39,7 +39,7 @@
 ## 4. 图位置
 
 ```text
-START → query_rewrite → plan_clf → plan? → reason ⇄ tools …
+START → query_rewrite → task_clf → plan_clf → plan? → reason ⇄ tools …
 ```
 
 - 读任务文本：优先 `query_rewrite_text`（见 QUERY-REWRITE）  

@@ -22,12 +22,20 @@ from app.graph.checkpointing import (
 )
 from app.graph.ending import on_cancelled
 from app.llm import build_chat_model
+from app.routing.context import RouteContext, use_route
+from app.routing.difficulty import classify_difficulty
+from app.routing.invoker import TierInvoker
+from app.routing.tiers import parse_difficulty
 from app.context.events import append_run_event, mirror_step_logs
 from app.runtime.cancel_registry import is_cancelled
 from app.context.long_mem import get_long_memory
 from app.context.long_mem.store import RememberRulesOutcome
 from app.context.memories import RunLogMemory, SessionMemory
-from app.runtime.ingress import prepare_hitl_resume, prepare_ingress
+from app.runtime.ingress import (
+    normalize_client_thread_id,
+    prepare_hitl_resume,
+    prepare_ingress,
+)
 from app.tasks.store import get_task_store
 from app.tools.loader import load_agent_tools
 
@@ -38,14 +46,15 @@ def _remember_rules_graph_result(
     user_prompt: str,
 ) -> dict[str, Any]:
     """把规则快路径结果收成与图终态相近的 dict，供落盘与 API 返回。"""
+    wrote_n = len(outcome.rules) if outcome.written else 0
     return {
         "final_answer": outcome.message,
         "status": "completed",
         "end_reason": "long_mem_rules_early_exit",
         "step": 0,
         "step_logs": [
-            f"long_mem_rules : wrote={len(outcome.rules)} early_exit=1 "
-            f"reason={outcome.reason}"
+            f"long_mem_rules : written={outcome.written} wrote={wrote_n} "
+            f"early_exit=1 reason={outcome.reason}"
         ],
         "messages": [
             HumanMessage(content=user_prompt),
@@ -58,7 +67,46 @@ def _remember_rules_graph_result(
         "plan_version": 0,
         "replan_count": 0,
         "plan_blockers": "",
-        "long_mem_rules_written": True,
+        "long_mem_rules_written": bool(outcome.written),
+        "long_mem_rules_reason": outcome.reason,
+    }
+
+
+def _rules_fastpath_should_early_exit(outcome: RememberRulesOutcome) -> bool:
+    """仅记规则（含已存在去重）时允许跳过主图。"""
+    return bool(
+        outcome.early_exit
+        and outcome.triggered
+        and outcome.reason in ("written", "all_duplicates")
+    )
+
+
+def _long_mem_rules_log_line(outcome: RememberRulesOutcome) -> str:
+    """可观测：写入/去重结果写进 step_logs。"""
+    n = len(outcome.rules) if outcome.written else 0
+    return (
+        f"long_mem_rules : written={outcome.written} wrote={n} "
+        f"early_exit={int(bool(outcome.early_exit))} reason={outcome.reason}"
+    )
+
+
+def _long_mem_rules_event(
+    outcome: RememberRulesOutcome,
+    *,
+    thread_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """SSE：中途/开跑规则快路径可观测事件。"""
+    return {
+        "type": "long_mem_rules",
+        "written": bool(outcome.written),
+        "early_exit": bool(outcome.early_exit),
+        "reason": outcome.reason,
+        "rules": list(outcome.rules),
+        "message": outcome.message,
+        "thread_id": thread_id,
+        "task_id": thread_id,
+        "run_id": run_id,
     }
 
 
@@ -315,6 +363,10 @@ def _summarize_node_update(node: str, update: dict[str, Any]) -> dict[str, Any]:
         out["plan_clf_reason"] = _preview_text(update.get("plan_clf_reason"), limit=160)
         out["plan_clf_source"] = update.get("plan_clf_source")
         out["plan_clf_confidence"] = update.get("plan_clf_confidence")
+    if "task_type" in update:
+        out["task_type"] = update.get("task_type")
+        out["task_type_reason"] = _preview_text(update.get("task_type_reason"), limit=160)
+        out["task_type_source"] = update.get("task_type_source")
     if "explore_last_report" in update and update.get("explore_last_report"):
         rep = update.get("explore_last_report") or {}
         if isinstance(rep, dict):
@@ -351,6 +403,64 @@ def _summarize_node_update(node: str, update: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _resolve_route(
+    settings: Any,
+    model: BaseChatModel | None,
+    difficulty: str | None,
+    route_invoker: TierInvoker | None,
+    user_prompt: str = "",
+) -> RouteContext | None:
+    """
+    MULTI-AGENT-ROUTE + DIFF-CLF：决定本次运行是否走多模型路由，返回路由上下文或 ``None``（旧逻辑）。
+
+    - 显式传了 ``model``：调用方指定单一模型，优先级最高，不路由；
+    - 开关 ``llm_routing_enabled`` 为真、或显式传 ``difficulty`` / ``route_invoker``：开启路由；
+    - 显式传了 ``difficulty``：直接解析（``source="explicit"``），写错抛 ``ValueError``；
+    - 未传 ``difficulty``：调用 ``classify_difficulty(user_prompt)`` 按规则打分（``source="rules"``）；
+      未命中任何规则时退回配置 ``llm_default_tier``（``source="default"``）。
+    """
+    if model is not None:
+        return None
+    if not (settings.llm_routing_enabled or difficulty or route_invoker is not None):
+        return None
+    invoker = route_invoker or TierInvoker(settings)
+    if difficulty:
+        tier = parse_difficulty(difficulty)
+        return RouteContext(
+            invoker=invoker,
+            task_tier=tier,
+            route_reason=(f"显式指定:{difficulty}",),
+            route_source="explicit",
+        )
+    verdict = classify_difficulty(user_prompt)
+    tier = verdict.tier if verdict.source == "rules" else parse_difficulty(settings.llm_default_tier)
+    return RouteContext(
+        invoker=invoker,
+        task_tier=tier,
+        route_reason=tuple(verdict.reasons),
+        route_source=verdict.source,
+    )
+
+
+def _route_result_fields(route: RouteContext | None) -> dict[str, Any]:
+    """运行结果附加的路由字段：任务档位、判定理由/来源、每次调用记录、按档位汇总（未路由时为空）。"""
+    if route is None:
+        return {
+            "route_tier": "",
+            "route_reason": [],
+            "route_source": "",
+            "call_records": [],
+            "call_stats": {},
+        }
+    return {
+        "route_tier": route.task_tier,
+        "route_reason": list(route.route_reason),
+        "route_source": route.route_source,
+        "call_records": [r.to_dict() for r in route.invoker.records],
+        "call_stats": route.invoker.summary(),
+    }
+
+
 def run_manus(
     user_prompt: str,
     *,
@@ -361,6 +471,8 @@ def run_manus(
     thread_id: str | None = None,
     use_checkpoint: bool | None = None,
     checkpoint_path: str | None = None,
+    difficulty: str | None = None,
+    route_invoker: TierInvoker | None = None,
 ) -> dict:
     """
     跑一轮 YuManus（含最终 summarize）。
@@ -369,10 +481,49 @@ def run_manus(
       - ``thread_id`` 空则新建 UUID；同 id 再次调用会**续跑**（只追加用户消息，不重置 step）。
       - 默认启用 SQLite checkpointer（``CHECKPOINT_ENABLED``）；测试可关或指定 ``checkpoint_path``。
 
+    MULTI-AGENT-ROUTE：
+      - ``difficulty``：任务难度（low/mid/high 或 easy/medium/hard），传了即按档位表分模型调用；
+      - ``route_invoker``：可注入调用器（单测用假模型工厂）；
+      - 结果附 ``route_tier`` / ``call_records`` / ``call_stats``。
+
     返回中含 ``thread_id``，便于客户端续聊 / 调 ``read_thread_state``。
     """
     settings = get_settings()
-    llm = model or build_chat_model(settings)
+    route = _resolve_route(settings, model, difficulty, route_invoker, user_prompt=user_prompt)
+    with use_route(route):
+        result = _run_manus_inner(
+            user_prompt,
+            settings=settings,
+            model=model,
+            route=route,
+            max_steps=max_steps,
+            tools=tools,
+            persist_event_log=persist_event_log,
+            thread_id=thread_id,
+            use_checkpoint=use_checkpoint,
+            checkpoint_path=checkpoint_path,
+        )
+    return {**result, **_route_result_fields(route)}
+
+
+def _run_manus_inner(
+    user_prompt: str,
+    *,
+    settings: Any,
+    model: BaseChatModel | None,
+    route: RouteContext | None,
+    max_steps: int | None,
+    tools: list | None,
+    persist_event_log: bool,
+    thread_id: str | None,
+    use_checkpoint: bool | None,
+    checkpoint_path: str | None,
+) -> dict:
+    """``run_manus`` 主体（原实现）：开路由时图节点各取档位模型，规则快路径用 low 档模型。"""
+    if route is not None:
+        llm = route.model_for("long_mem_rules")
+    else:
+        llm = model or build_chat_model(settings)
     tool_list = tools if tools is not None else load_agent_tools(settings)
 
     enabled = settings.checkpoint_enabled if use_checkpoint is None else use_checkpoint
@@ -384,8 +535,10 @@ def run_manus(
             path=db_path,
         )
 
-    raw_tid = (thread_id or "").strip()
-    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
+    raw_tid = normalize_client_thread_id(thread_id)
+    graph = build_manus_graph(
+        None if route is not None else llm, tool_list, checkpointer=checkpointer, route=route
+    )
     if raw_tid:
         resumed = bool(checkpointer and thread_has_state(graph, raw_tid))
         ingress = prepare_ingress(
@@ -411,13 +564,13 @@ def run_manus(
     task_store = get_task_store(settings, path=db_path)
     task_store.mark_running(tid, thread_id=tid, title=ingress.message)
 
-    # LONG-MEM V2：开跑规则快路径（触发→抽取→写 agent.md；仅记规则可早退）
+    # LONG-MEM V2/M1：开跑规则快路径（触发→抽取→写 agent.md；去重；可观测）
     rules_outcome = get_long_memory().maybe_remember_rules(
         ingress.message,
         llm,
         settings=settings,
     )
-    if rules_outcome.written and rules_outcome.early_exit:
+    if _rules_fastpath_should_early_exit(rules_outcome):
         result = _remember_rules_graph_result(
             rules_outcome, user_prompt=user_prompt
         )
@@ -450,7 +603,8 @@ def run_manus(
             "task_id": tid,
             "event_log": persisted.get("event_snapshot") or {},
             "run_id": ingress.run_id,
-            "long_mem_rules_written": True,
+            "long_mem_rules_written": bool(rules_outcome.written),
+            "long_mem_rules_reason": rules_outcome.reason,
         }
 
     recursion = max(steps * 4, 24)
@@ -493,6 +647,8 @@ def run_manus(
         }
 
     logs: list[str] = list(result.get("step_logs") or [])
+    if rules_outcome.triggered:
+        logs = [_long_mem_rules_log_line(rules_outcome), *logs]
     final = (result.get("final_answer") or "").strip()
     if not final:
         final = "\n".join(logs) if logs else ""
@@ -543,6 +699,8 @@ def run_manus(
         "task_id": tid,
         "event_log": event_snapshot,
         "run_id": ingress.run_id,
+        "long_mem_rules_written": bool(rules_outcome.written),
+        "long_mem_rules_reason": rules_outcome.reason if rules_outcome.triggered else "",
     }
 
 
@@ -580,7 +738,7 @@ def iter_manus_events(
     if enabled:
         checkpointer = get_sqlite_checkpointer(settings, path=db_path)
 
-    raw_tid = (thread_id or "").strip()
+    raw_tid = normalize_client_thread_id(thread_id)
     graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
     if raw_tid:
         resumed = bool(checkpointer and thread_has_state(graph, raw_tid))
@@ -625,13 +783,17 @@ def iter_manus_events(
         "run_id": rid,
     }
 
-    # LONG-MEM V2：流式路径同样支持规则快路径早退
+    # LONG-MEM V2/M1：流式路径规则快路径 + 可观测事件
     rules_outcome = get_long_memory().maybe_remember_rules(
         ingress.message,
         llm,
         settings=settings,
     )
-    if rules_outcome.written and rules_outcome.early_exit:
+    if rules_outcome.triggered:
+        yield _long_mem_rules_event(
+            rules_outcome, thread_id=tid, run_id=rid
+        )
+    if _rules_fastpath_should_early_exit(rules_outcome):
         result = _remember_rules_graph_result(
             rules_outcome, user_prompt=user_prompt
         )
@@ -656,7 +818,8 @@ def iter_manus_events(
             "final_answer": result["final_answer"],
             "plan": [],
             "run_id": rid,
-            "long_mem_rules_written": True,
+            "long_mem_rules_written": bool(rules_outcome.written),
+            "long_mem_rules_reason": rules_outcome.reason,
         }
         return
 
@@ -702,6 +865,8 @@ def iter_manus_events(
         return
 
     logs: list[str] = list(last_values.get("step_logs") or [])
+    if rules_outcome.triggered:
+        logs = [_long_mem_rules_log_line(rules_outcome), *logs]
     final = (last_values.get("final_answer") or "").strip()
     if not final:
         final = "\n".join(logs) if logs else ""
@@ -747,6 +912,10 @@ def iter_manus_events(
         "final_answer": final,
         "plan": list(last_values.get("plan") or []),
         "run_id": rid,
+        "long_mem_rules_written": bool(rules_outcome.written),
+        "long_mem_rules_reason": (
+            rules_outcome.reason if rules_outcome.triggered else ""
+        ),
     }
 
 

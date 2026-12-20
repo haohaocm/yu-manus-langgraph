@@ -1,0 +1,97 @@
+{
+  "run_at": "2026-12-19 20:49:10",
+  "mode": "live",
+  "repeat": 1,
+  "model": "Qwen2.5-32B-AWQ",
+  "summary": {
+    "runs_total": 1,
+    "runs_passed": 0,
+    "run_pass_rate": 0.0,
+    "tasks_total": 1,
+    "tasks_pass_at_k": 0,
+    "task_pass_rate": 0.0,
+    "avg_steps": null,
+    "avg_tool_calls": null,
+    "leaked_tool_call_runs": 0,
+    "truncated_runs": 0,
+    "syntax_rejected_total": 0,
+    "defs_rejected_total": 0,
+    "edit_gate_blocks_total": 0,
+    "edit_gate_blocked_runs": 0,
+    "max_prompt_tokens": 0,
+    "max_est_prompt_tokens": 0,
+    "context_trims_total": 0,
+    "context_trimmed_runs": 0,
+    "max_est_ratio": 0.0,
+    "fallback_runs": 0,
+    "by_difficulty": {
+      "medium": {
+        "tasks": 1,
+        "pass_at_k": 0
+      }
+    },
+    "failure_counts": {
+      "exception": 1
+    },
+    "per_task": {
+      "add_function_with_tests": {
+        "difficulty": "medium",
+        "category": "feature",
+        "attempts": 1,
+        "passes": 0,
+        "pass_at_k": false
+      }
+    }
+  },
+  "results": [
+    {
+      "task_id": "add_function_with_tests",
+      "difficulty": "medium",
+      "category": "feature",
+      "attempt": 1,
+      "mode": "live",
+      "passed": false,
+      "status": "",
+      "end_reason": "",
+      "answer": "",
+      "error": "OpenAIInvalidRequestError: Error code: 400 - 1 validation error:\n  {'type': 'extra_forbidden', 'loc': ('body', 'max_completion_tokens'), 'msg': 'Extra inputs are not permitted', 'input': 2048}\n\n  File \"/home/taihy/.conda/envs/llm/lib/python3.10/site-packages/vllm/entrypoints/openai/api_server.py\", line 311, in create_chat_completion\n    POST /v1/chat/completions\nanggraph\\.venv\\Lib\\site-packages\\langchain_openai\\chat_models\\base.py\", line 1999, in _generate\n    _handle_openai_bad_request(e)\n  File \"C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\.venv\\Lib\\site-packages\\langchain_openai\\chat_models\\base.py\", line 716, in _handle_openai_bad_request\n    raise OpenAIInvalidRequestError(\nlangchain_openai.chat_models.base.OpenAIInvalidRequestError: Error code: 400 - 1 validation error:\n  {'type': 'extra_forbidden', 'loc': ('body', 'max_completion_tokens'), 'msg': 'Extra inputs are not permitted', 'input': 2048}\n\n  File \"/home/taihy/.conda/envs/llm/lib/python3.10/site-packages/vllm/entrypoints/openai/api_server.py\", line 311, in create_chat_completion\n    POST /v1/chat/completions\nDuring task with name 'plan' and id 'cc50d898-7557-934a-a88f-bbacf087ea6b'\n",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\add_function_with_tests_re7zesre",
+      "metrics": {
+        "elapsed_s": 2.9
+      },
+      "grade": {
+        "passed": false,
+        "checks": [
+          {
+            "name": "required_files",
+            "passed": false,
+            "detail": "missing=['tests/test_slugify.py']"
+          },
+          {
+            "name": "agent_tests",
+            "passed": false,
+            "detail": "missing=['tests/test_slugify.py']"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": false,
+            "detail": "rc=2\n=================================== ERRORS ====================================\n____________ ERROR collecting _eval_hidden/test_hidden_slugify.py _____________\nImportError while importing test module 'C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\add_function_with_tests_re7zesre\\_eval_hidden\\test_hidden_slugify.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\nC:\\Users\\hhcm\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\importlib\\__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_eval_hidden\\test_hidden_slugify.py:3: in <module>\n    from textutils import slugify, title_case\nE   ImportError: cannot import name 'slugify' from 'textutils' (C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\add_function_with_tests_re7zesre\\textutils.py)\n=========================== short test summary info ===========================\nERROR _eval_hidden/test_hidden_slugify.py\n!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.19s"
+          }
+        ],
+        "changed_files": []
+      },
+      "failure_category": "exception"
+    }
+  ],
+  "compare": {
+    "prev_file": "20261219_174930_232447_live.json",
+    "common_tasks": 1,
+    "task_pass_rate_delta": -0.667,
+    "run_pass_rate_delta": -0.542,
+    "avg_steps_delta": null,
+    "regressed": [
+      "add_function_with_tests"
+    ],
+    "fixed": []
+  }
+}

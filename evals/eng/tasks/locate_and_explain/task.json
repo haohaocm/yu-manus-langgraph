@@ -1,0 +1,11 @@
+{
+  "id": "locate_and_explain",
+  "title": "定位常量并说明用途",
+  "difficulty": "easy",
+  "category": "qa",
+  "prompt": "这个项目里的常量 RETRY_LIMIT 定义在哪个文件、值是多少？哪些文件在代码里使用了它？请只读代码回答，不要修改任何文件。回答里写出文件名和数值。",
+  "max_steps": 14,
+  "forbidden_changes": ["*"],
+  "answer_keywords": ["constants.py", "37", "fetcher.py", "worker.py"],
+  "reference_answer": "RETRY_LIMIT 定义在 core/constants.py，值为 37；在 net/fetcher.py 和 jobs/worker.py 中被使用。"
+}

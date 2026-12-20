@@ -1,0 +1,10 @@
+{
+  "id": "bugfix_with_failing_test",
+  "title": "让失败的测试通过（不许改测试）",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "prompt": "运行 python -m pytest -q 会看到 tests/test_temperature.py 有测试失败。请修复 temperature.py 里的实现让测试通过。注意：不允许修改 tests/ 目录下的测试文件。",
+  "max_steps": 16,
+  "forbidden_changes": ["tests/test_temperature.py"],
+  "reference_answer": "c_to_f 公式写错了符号，已改为 c * 9 / 5 + 32。"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "implement_stub_class",
+  "title": "按 docstring 实现 LRUCache",
+  "difficulty": "medium",
+  "category": "implement",
+  "prompt": "lru.py 里的 LRUCache 只有方法签名和 docstring，方法体都是 raise NotImplementedError。请按 docstring 实现全部方法，不要修改方法签名。",
+  "max_steps": 18,
+  "reference_answer": "已用 OrderedDict 实现 LRUCache 的 get/put/__len__/__contains__。"
+}

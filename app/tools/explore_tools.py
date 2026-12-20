@@ -10,6 +10,7 @@ from langchain_core.tools import tool
 
 from app.config import get_settings
 from app.llm import build_chat_model
+from app.routing.context import current_route
 from app.search.explore_report import ExploreReport
 from app.search.explore_route import route_search
 from app.search.explore_runner import run_explore
@@ -23,6 +24,19 @@ def set_explore_model_override(model: BaseChatModel | None) -> None:
     """测试用：覆盖 Explore 使用的聊天模型；传 None 恢复默认。"""
     global _explore_model_override
     _explore_model_override = model
+
+
+def _explore_model() -> BaseChatModel:
+    """
+    选 Explore 子 agent 的模型：测试覆盖 > 本次运行的路由上下文（``explore`` 固定 low 档，带统计）
+    > 默认 ``build_chat_model()``（未开路由的旧行为）。
+    """
+    if _explore_model_override is not None:
+        return _explore_model_override
+    route = current_route()
+    if route is not None:
+        return route.model_for("explore")
+    return build_chat_model()
 
 
 def get_last_explore_report() -> ExploreReport | None:
@@ -81,7 +95,7 @@ def explore_codebase(goal: str) -> str:
         _last_explore_report = ExploreReport.empty(notes="empty_goal")
         return format_explore_tool_result(_last_explore_report)
 
-    model = _explore_model_override or build_chat_model()
+    model = _explore_model()
     settings = get_settings()
     verdict = route_search(g, model=model, settings=settings)
     if verdict.kind == "small":

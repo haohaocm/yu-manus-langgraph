@@ -1,0 +1,9 @@
+{
+  "id": "fix_import_error",
+  "title": "修复包内循环导入",
+  "difficulty": "medium",
+  "category": "bugfix",
+  "prompt": "执行 python -c \"import shop\" 会报 ImportError（shop 包内部循环导入）。请修复，要求：import shop 正常；对外接口保持不变：shop.Cart、shop.price_of、shop.cart_total 都可用；Cart().add('apple', 2).total() 之类的行为不变（价格表在 pricing.py）。",
+  "max_steps": 18,
+  "reference_answer": "pricing.py 里对 Cart 的导入只用于类型标注，改为 TYPE_CHECKING 下导入，消除循环。"
+}

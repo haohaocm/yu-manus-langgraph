@@ -1,23 +1,71 @@
 """应用配置：从环境变量 / .env 加载（pydantic-settings）。"""
 
+from dataclasses import dataclass
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+@dataclass(frozen=True)
+class ModelProfile:
+    """单个模型的连接与推理配置档案（不可变，供工厂与后续路由按名取用）。"""
+
+    name: str
+    base_url: str
+    api_key: str
+    model_name: str
+    enable_thinking: bool | None = None
+    context_window: int = 0
+    max_output_tokens: int = 0
+    # 思考开关的请求字段风格：bailian=extra_body.enable_thinking；deepseek=extra_body.thinking.type
+    thinking_style: str = "bailian"
+
+
 class Settings(BaseSettings):
     """与 .env.example 字段对应；改配置后需 clear get_settings 缓存。"""
 
+    # .env.local（gitignore）后加载、覆盖 .env：放云端 Key 等本机私有项；进程环境变量优先级最高
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", ".env.local"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # OpenAI 兼容：本机隧道 → 实验室 vLLM Qwen
-    openai_base_url: str = "http://127.0.0.1:18000/v1"
+    # CLOUD-MODEL：当前默认模型档案（cloud=阿里云百炼，local=实验室 vLLM）
+    llm_profile: str = "cloud"
+
+    # OpenAI 兼容端点（cloud 档案默认读这组字段，向后兼容现有 .env / .env.local）
+    openai_base_url: str = "https://ws-si6iusd64o5tx01d.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     openai_api_key: str = "EMPTY"
-    model_name: str = "/home/data/data_taihy/Qwen2.5-32B-AWQ"
+    model_name: str = "qwen4-35b-a3b"
+    # CLOUD-QWEN：百炼深度思考开关，经 extra_body.enable_thinking 传；None=不传（服务端默认，vLLM 不认该字段）
+    llm_enable_thinking: bool | None = None
+
+    # CLOUD-MODEL：local 档案（实验室 vLLM，经本机 18000 隧道；不传 enable_thinking）
+    local_openai_base_url: str = "http://127.0.0.1:18000/v1"
+    local_openai_api_key: str = "EMPTY"
+    local_model_name: str = "/home/data/data_taihy/Qwen2.5-32B-AWQ"
+    local_context_window: int = 8192
+    local_max_output_tokens: int = 0
+
+    # DEEPSEEK-MODEL：deepseek（V4.1-Flash）/ deepseek_pro（V4-Pro）档案；Key 放 .env.local 的 DEEPSEEK_API_KEY
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
+    deepseek_api_key: str = "EMPTY"
+    deepseek_model_name: str = "deepseek-flash"
+    deepseek_pro_model_name: str = "deepseek-v4-pro"
+    # 服务端默认开思考；False=发 thinking.type=disabled（思考 + 多轮工具调用需回传 reasoning_content，LangChain 会丢）
+    deepseek_enable_thinking: bool | None = False
+    deepseek_context_window: int = 0
+    deepseek_max_output_tokens: int = 0
+
+    # MULTI-AGENT-ROUTE：难度档位 → 模型档案（cloud / local / deepseek / deepseek_pro），可在 .env 覆盖
+    llm_tier_low: str = "local"
+    llm_tier_mid: str = "deepseek"
+    llm_tier_high: str = "deepseek"
+    # 路由总开关：false 时 run_manus 完全走旧逻辑（单一模型）；显式传 difficulty 也会开启路由
+    llm_routing_enabled: bool = False
+    # 未传 difficulty 时的默认任务难度
+    llm_default_tier: str = "mid"
     max_steps: int = 10
 
     # MCP 网关；enabled=false 时用本地 add/echo 做离线演示
@@ -28,13 +76,30 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8200
 
+    # INT-1：网关→本服务共享密钥。空=不校验（本地试玩默认）；非空则仅 /agent/* 要求
+    # 请求头：X-Manus-Key 或 Authorization: Bearer <key>
+    ingress_api_key: str = ""
+
     # CE-2.1：Agent 可读写沙箱根。默认 artifacts/agent_workspace（勿用仓库根，避免作文等落到源码旁）
+
     # 相对路径相对仓库根解析；要改真实工程时设 WORKSPACE_ROOT=目标路径
     workspace_root: str = "artifacts/agent_workspace"
+
+    # FS-SCOPE：true=只读路径可出工作根（仍拒敏感黑名单）；false=读也锁工作根
+    fs_scope_read_enabled: bool = True
+    # 追加黑名单（逗号分隔）；空=只用内置默认
+    fs_scope_read_deny_dirs: str = ""
+    fs_scope_read_deny_names: str = ""
+    fs_scope_read_deny_suffixes: str = ""
+    fs_scope_read_deny_prefixes: str = ""
 
     # CA-1：写文件安全阀（S1 纯函数；S2 再挂工具）
     max_write_bytes: int = 512_000  # UTF-8 编码后上限
     write_backup: bool = True  # 覆盖前写 *.ca1.bak
+    # 写 .py 前用 ast.parse 检查；新内容有语法错误则拒写（原文件不变）并回喂行号
+    write_py_syntax_check: bool = True
+    # write_file 覆盖已有 .py 时，若删掉了原有顶层函数/类则拒写
+    write_guard_removed_defs: bool = True
 
     # CA-2：受控 shell
     shell_timeout_sec: float = 60.0
@@ -87,6 +152,10 @@ class Settings(BaseSettings):
     # None 语义由代码处理：配置用空串表示「跟计划文案」；true/false 强制
     # 这里用可选三态：auto | always | never
     plan_verify_tests_mode: str = "auto"
+    # 改代码类任务收尾前证据门禁：本轮须有成功写入；需要测试时须在最后写入后跑通
+    verify_edit_gate_enabled: bool = True
+    # 同一轮最多拦截收尾的次数；达到后放行 summarize，但会在结果中标注未通过自检
+    verify_edit_gate_max_blocks: int = 2
     # V6b：瞬时失败（超时/网络）在 tools 内自动重跑；逻辑失败不走此路径
     plan_tool_transient_retry_enabled: bool = True
     # 首次失败后再试几次（不含第一次）
@@ -110,16 +179,39 @@ class Settings(BaseSettings):
     context_summary_llm_batch: int = 5
     # true：每次 reason 把完整 invoke 消息写入 artifacts/projection_dumps
     context_dump_projection: bool = False
-    # TOK-1：进模 token 硬上限；0=关闭裁剪。换模型时按窗口调大（宜宽不宜紧）
+    # TOK-1：进模 token 硬上限；0=不额外限制（仍按 model_context_window 自动推导）
     context_token_budget: int = 0
-    # 估算：chars / chars_per_token ≈ tokens（非真实 tokenizer）
-    context_chars_per_token: float = 4.0
+    # 估算：chars / chars_per_token ≈ tokens（非真实 tokenizer）；中文+代码混排取 3 偏保守
+    context_chars_per_token: float = 3.0
+    # CTX-8K：模型上下文窗口（须与 vLLM --max-model-len 一致）；>0 时自动推导消息预算，0=关闭
+    # 默认关闭：固定预留输出时工具定义 + NEXT_STEP 吃光预算，几乎每步被裁导致回退（见 12-19 记录）
+    model_context_window: int = 0
+    # CTX-8K：单次输出上限，经 extra_body 传 max_tokens；同时从窗口中预留；0=不设上限
+    llm_max_output_tokens: int = 0
+    # CTX-8K：抵消字符估算误差的安全余量（token）
+    context_safety_margin: int = 256
     # LONG-MEM V1：reason 旁注入长期记忆摘要的最大字符数；0=不注入
     long_mem_prompt_max_chars: int = 4000
     # LONG-MEM V2：开跑「记住规则」快路径（启发式触发 + LLM 抽取 + 写 agent.md）
     long_mem_rules_fastpath_enabled: bool = True
     # LONG-MEM V3：结束 persist 时抽取并写入 preferences.md
     long_mem_prefs_on_persist_enabled: bool = True
+    # LONG-MEM-PRUNE P2：写入 Auto/偏好成功后轻量去重（仅压重复，不做冲突扫描）
+    long_mem_prune_on_write: bool = True
+    # LONG-MEM-PRUNE P2b：全量 prune 报告过期/误桶；false=这两栏为空
+    long_mem_p2b_audit_enabled: bool = True
+    # 带日期条目超过该天数视为过期（只报告不删）；0=关闭过期扫描
+    long_mem_expire_days: int = 30
+    # LONG-MEM-AGENTS-ALIAS：只读合并工作根 AGENTS.md / CLAUDE.md；false=不注入别名
+    long_mem_alias_enabled: bool = True
+    # REASON-TASK T1：reason 按 task_type 注入 policy；false=不注入
+    reason_task_policy_enabled: bool = True
+    # 正文里漏出未解析的 <tool_call> 时：先宽容解析，失败则回喂提示让模型重发；false=按纯文本结束
+    toolcall_fallback_enabled: bool = True
+    # 同一步内因解析失败重新请求模型的最大次数
+    toolcall_fallback_max_retries: int = 2
+    # REASON-TASK T2：按类型收工具白名单；false=全量工具（仍受 HITL）
+    reason_task_tool_filter_enabled: bool = True
 
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）
@@ -185,3 +277,54 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """进程内单例；测试里改环境后请调用 get_settings.cache_clear()。"""
     return Settings()
+
+
+def resolve_model_profile(
+    settings: Settings | None = None,
+    profile: str | None = None,
+) -> ModelProfile:
+    """
+    按档案名解析出对应的 :class:`ModelProfile`（支持 ``cloud`` / ``local`` / ``deepseek`` / ``deepseek_pro``）。
+
+    - ``profile`` 为 ``None`` 时使用 ``settings.llm_profile``；
+    - ``cloud`` 复用现有 ``openai_*`` / ``model_name`` / ``llm_enable_thinking``，保持向后兼容；
+    - ``local`` 固定 ``enable_thinking=None``（实验室 vLLM 不认该字段）；
+    - ``deepseek`` / ``deepseek_pro`` 共用 ``deepseek_*`` 连接字段，只是模型名不同，思考开关走 DeepSeek 风格；
+    - 未知档案名抛 ``ValueError``，避免拼写错误静默落到错误模型。
+    """
+    s = settings or get_settings()
+    name = (profile if profile is not None else s.llm_profile).strip().lower()
+    if name == "cloud":
+        return ModelProfile(
+            name="cloud",
+            base_url=s.openai_base_url,
+            api_key=s.openai_api_key,
+            model_name=s.model_name,
+            enable_thinking=s.llm_enable_thinking,
+            context_window=int(s.model_context_window),
+            max_output_tokens=int(s.llm_max_output_tokens),
+        )
+    if name == "local":
+        return ModelProfile(
+            name="local",
+            base_url=s.local_openai_base_url,
+            api_key=s.local_openai_api_key,
+            model_name=s.local_model_name,
+            enable_thinking=None,
+            context_window=int(s.local_context_window),
+            max_output_tokens=int(s.local_max_output_tokens),
+        )
+    if name in ("deepseek", "deepseek_pro"):
+        return ModelProfile(
+            name=name,
+            base_url=s.deepseek_base_url,
+            api_key=s.deepseek_api_key,
+            model_name=s.deepseek_pro_model_name if name == "deepseek_pro" else s.deepseek_model_name,
+            enable_thinking=s.deepseek_enable_thinking,
+            context_window=int(s.deepseek_context_window),
+            max_output_tokens=int(s.deepseek_max_output_tokens),
+            thinking_style="deepseek",
+        )
+    raise ValueError(
+        f"unknown llm profile: {name!r} (expected cloud / local / deepseek / deepseek_pro)"
+    )

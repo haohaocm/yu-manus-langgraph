@@ -1,0 +1,5 @@
+{
+  "base_url": "https://api.example.com",
+  "retries": 3,
+  "timeout": 10
+}

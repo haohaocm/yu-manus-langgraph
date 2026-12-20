@@ -1,0 +1,20 @@
+{
+  "workspace": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\agent_workspace",
+  "case_a_rules": {
+    "status": "completed",
+    "steps": 0,
+    "early": true,
+    "answer": "已写入长期规则到 agent.md（Auto）：提交代码前必须先跑 pytest",
+    "auto_has_pytest": true,
+    "ok": true
+  },
+  "case_b_prefs": {
+    "status": "completed",
+    "steps": 1,
+    "answer": "当前工作空间的绝对路径是：C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\agent_workspace。\n\n任务已完成，如需进一步帮助，请告知。",
+    "prefs_preview": "# Preferences\n- [2026-12-14] 用简洁的中文回复\n- [2026-12-14] 任务完成请terminate，outcome=success\n",
+    "pref_hit": true,
+    "ok": true
+  },
+  "ok": true
+}

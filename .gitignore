@@ -12,6 +12,7 @@ build/
 
 # Local env / IDE clutter
 .env
+.env.local
 pytest-of-*/
 tmp*/
 ca7_e*/
@@ -48,6 +49,15 @@ artifacts/search_index/*
 # CE-6 corpus sample texts are tracked; do not ignore artifacts/corpus/
 # 第三方浅克隆（jieba 等）体积大，本地自备，勿提交
 artifacts/workspace_demos/
+# EVAL-ENG per-run workdirs and console logs (disposable; reports in artifacts/eval_eng/ are tracked)
+artifacts/eval_eng_runs/
+artifacts/*.log
+# ad-hoc smoke/demo scratch dirs
+artifacts/dogfood_vec/
+artifacts/ca7_hard_verify_v04/
+artifacts/demo_eval_loop_ws/
+artifacts/plan_prompt_demos/
+artifacts/_extract_html.py
 
 # CA-1 写文件备份
 *.ca1.bak

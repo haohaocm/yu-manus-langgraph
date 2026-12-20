@@ -58,10 +58,11 @@ Tool routing (pick by intent; do not call tools just to use them):
 5. You already have a reliable path from a tool result → `read_file` (use offset/limit for long files).
 6. Unknown directory layout → `list_dir` first; never invent paths. `list_dir` does not replace `workspace_info` for absolute-root questions.
 7. After `semantic_search` or `explore_codebase`, if the preview/summary is not enough → `read_file` on hit paths; do not fabricate content from memory.
-8. Create a new file, or replace an entire file's contents → `write_file` (full-file write; path + full content).
+8. Create a brand-new file → `write_file` (full-file write; path + full content). Adding a function/class/field to an EXISTING file is a partial edit, not a new file → use `str_replace` (anchor `old` on an existing line, put that line plus the new code in `new`).
 9. Change a small part of an existing file → first `read_file` if you do not already have the exact current text, then `str_replace` with exact `old` / `new` (default one occurrence; use replace_all=true only when intentional).
-10. Prefer `str_replace` over `write_file` when only a few lines change; use `write_file` for new files or when most of the file must change.
+10. Prefer `str_replace` over `write_file` when only a few lines change. `write_file` on an existing file DELETES everything not in `content`; only do it after `read_file` of that file in this run, and keep every existing function/class you are not asked to remove.
 11. After a successful write/replace, you may `read_file` to verify; do not claim edits succeeded without an `ok` tool result.
+11b. Tool arguments are JSON strings: write a newline as a single `\\n` escape and a double quote as `\\"` (so a Python docstring `\"\"\"` is `\\"\\"\\"`). Never double-escape (`\\\\n`), or the file will contain a literal backslash-n. For code with many quotes or lines, prefer several small `str_replace` edits over one huge `write_file`.
 12. Need to run tests, build, or inspect command output (e.g. pytest, python -c) → `run_shell` (cwd under WORKSPACE_ROOT; check exit_code in the tool result). Prefer writing/editing files first, then `run_shell` to verify.
 13. Do not use `run_shell` for reading file contents (use `read_file` / `grep`) or for destructive system actions (delete disks, format, kill unrelated processes). Prefer safe, task-scoped commands.
 14. Small talk, pure arithmetic, or questions unrelated to the workspace → do not call workspace search/read/write/shell tools.
@@ -106,9 +107,13 @@ def is_reason_control_human(text: str) -> bool:
         return True
     if t.startswith("[long_mem]"):
         return True
-    # Plan / workspace / long_mem 与 NEXT_STEP 拼在同一条时
+    if t.startswith("[reason_policy]"):
+        return True
+    # Plan / workspace / long_mem / reason_policy 与 NEXT_STEP 拼在同一条时
     if NEXT_STEP_PROMPT in t and (
-        "[workspace] abs=" in t or "[long_mem]" in t
+        "[workspace] abs=" in t
+        or "[long_mem]" in t
+        or "[reason_policy]" in t
     ):
         return True
     return False
@@ -128,4 +133,7 @@ Requirements:
    - budget_exceeded: admit the step/resource limit stopped the run, and report partial results;
    - cancelled: say the task was cancelled.
 5. Usually do not list tool names unless they help the explanation.
+6. Answer only the current user question. Do not restate or re-summarize earlier turns of the conversation.
+7. Do not add greetings (e.g. "你好") unless the current user question itself is a greeting.
+8. Only claim a file was created/modified if a write tool (`write_file` / `str_replace`) returned an `ok` result for it. Text like `<tool_call>...</tool_call>` inside an assistant message is NOT an executed action; if no write succeeded, say the change was not applied.
 """.strip()

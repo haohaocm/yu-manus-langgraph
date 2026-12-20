@@ -1,0 +1,226 @@
+"""
+EVAL-ENG 独立判分：不信 Agent 自述，跑完后在本机重新检查工作区。
+
+检查项（按 task.json 配置启用）：
+1. 禁改文件 / 禁止残留的正则
+2. 必须存在的文件、文件必须包含的文本
+3. 最终答复关键词
+4. 隐藏验收测试（拷入 ``_eval_hidden/`` 后 pytest）
+5. Agent 自写测试必须通过；可选用埋 bug 变体检验测试是否有效
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from evals.eng.tasks import EngTask
+
+HIDDEN_DIR_NAME = "_eval_hidden"
+# 统计改动时忽略：缓存、评测自身目录、工作区内的 artifacts（检索索引/工具落盘）
+_IGNORE_DIRS = {"__pycache__", ".pytest_cache", "artifacts", "venv", ".venv", HIDDEN_DIR_NAME}
+_PYTEST_TIMEOUT_S = 120
+
+
+@dataclass
+class CheckResult:
+    """单项检查结果。"""
+
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass
+class GradeResult:
+    """一次判分的汇总：全部检查通过才算 passed。"""
+
+    passed: bool
+    checks: list[CheckResult] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+
+    def failed_names(self) -> list[str]:
+        """返回未通过的检查名。"""
+        return [c.name for c in self.checks if not c.passed]
+
+    def to_dict(self) -> dict[str, Any]:
+        """转成可写入 JSON 报告的字典。"""
+        return {
+            "passed": self.passed,
+            "checks": [c.__dict__ for c in self.checks],
+            "changed_files": self.changed_files,
+        }
+
+
+def _iter_files(root: Path) -> dict[str, bytes]:
+    """列出 root 下全部文件（相对路径用 / 分隔）及内容，跳过忽略目录与 .pyc。"""
+    out: dict[str, bytes] = {}
+    for p in root.rglob("*"):
+        if not p.is_file() or p.suffix == ".pyc":
+            continue
+        rel_parts = p.relative_to(root).parts
+        if any(part in _IGNORE_DIRS for part in rel_parts):
+            continue
+        out["/".join(rel_parts)] = p.read_bytes()
+    return out
+
+
+def diff_files(original: Path, workdir: Path) -> list[str]:
+    """对比初始仓库与工作区，返回新增/修改/删除的相对路径（已排序）。"""
+    before = _iter_files(original)
+    after = _iter_files(workdir)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    return sorted(changed)
+
+
+def run_pytest(workdir: Path, targets: list[str]) -> tuple[int, str]:
+    """在 workdir 下用当前解释器跑 pytest，返回 (退出码, 输出尾部)。"""
+    cmd = [sys.executable, "-m", "pytest", *targets, "-q", "-p", "no:cacheprovider"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(workdir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PYTEST_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"pytest timeout after {_PYTEST_TIMEOUT_S}s"
+    tail = (proc.stdout + proc.stderr).strip().splitlines()[-15:]
+    return proc.returncode, "\n".join(tail)
+
+
+def _check_forbidden_changes(task: EngTask, changed: list[str]) -> CheckResult | None:
+    """禁改文件被改（或 "*" 时有任何改动）则失败。"""
+    if not task.forbidden_changes:
+        return None
+    if "*" in task.forbidden_changes:
+        bad = changed
+    else:
+        bad = [c for c in changed if c in set(task.forbidden_changes)]
+    return CheckResult("forbidden_changes", not bad, f"touched={bad}" if bad else "ok")
+
+
+def _check_forbidden_patterns(task: EngTask, workdir: Path) -> CheckResult | None:
+    """匹配 glob 的文件里出现禁止正则则失败。"""
+    if not task.forbidden_patterns:
+        return None
+    hits: list[str] = []
+    files = _iter_files(workdir)
+    for rule in task.forbidden_patterns:
+        rx = re.compile(rule["pattern"])
+        for rel, data in files.items():
+            if not fnmatch.fnmatch(rel, rule["glob"]) and not fnmatch.fnmatch(
+                rel, rule["glob"].replace("**/", "")
+            ):
+                continue
+            text = data.decode("utf-8", errors="replace")
+            if rx.search(text):
+                hits.append(f"{rel}:{rule['pattern']}")
+    return CheckResult("forbidden_patterns", not hits, f"hits={hits}" if hits else "ok")
+
+
+def _check_required_files(task: EngTask, workdir: Path) -> CheckResult | None:
+    """必须存在的文件缺失则失败。"""
+    if not task.required_files:
+        return None
+    missing = [f for f in task.required_files if not (workdir / f).is_file()]
+    return CheckResult("required_files", not missing, f"missing={missing}" if missing else "ok")
+
+
+def _check_file_contains(task: EngTask, workdir: Path) -> CheckResult | None:
+    """指定文件不含指定文本（大小写不敏感）则失败。"""
+    if not task.file_contains:
+        return None
+    bad: list[str] = []
+    for rule in task.file_contains:
+        p = workdir / rule["path"]
+        text = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+        if rule["text"].lower() not in text.lower():
+            bad.append(f"{rule['path']}!~{rule['text']}")
+    return CheckResult("file_contains", not bad, f"missing={bad}" if bad else "ok")
+
+
+def _check_answer(task: EngTask, answer: str) -> CheckResult | None:
+    """最终答复缺少关键词则失败。"""
+    if not task.answer_keywords:
+        return None
+    low = (answer or "").lower()
+    missing = [k for k in task.answer_keywords if k.lower() not in low]
+    return CheckResult("answer_keywords", not missing, f"missing={missing}" if missing else "ok")
+
+
+def _check_hidden_tests(task: EngTask, workdir: Path) -> CheckResult | None:
+    """拷入隐藏测试后跑 pytest；退出码非 0 则失败。"""
+    if not task.hidden_tests_dir.is_dir():
+        return None
+    dest = workdir / HIDDEN_DIR_NAME
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(task.hidden_tests_dir, dest)
+    rc, tail = run_pytest(workdir, [HIDDEN_DIR_NAME])
+    return CheckResult("hidden_tests", rc == 0, f"rc={rc}\n{tail}")
+
+
+def _check_agent_tests(task: EngTask, workdir: Path) -> CheckResult | None:
+    """Agent 自写的测试必须存在且通过。"""
+    if not task.agent_tests:
+        return None
+    missing = [t for t in task.agent_tests if not (workdir / t).exists()]
+    if missing:
+        return CheckResult("agent_tests", False, f"missing={missing}")
+    rc, tail = run_pytest(workdir, list(task.agent_tests))
+    return CheckResult("agent_tests", rc == 0, f"rc={rc}\n{tail}")
+
+
+def _check_mutants(task: EngTask, workdir: Path) -> CheckResult | None:
+    """
+    把每个变体临时覆盖到 target，再跑 Agent 测试：测试失败 = 变体被「杀死」。
+
+    杀死数 >= min_killed 才通过；结束后恢复 target 原内容。
+    """
+    if not task.mutant_check or not task.agent_tests:
+        return None
+    target = workdir / task.mutant_check["target"]
+    if not target.is_file():
+        return CheckResult("mutants", False, f"target missing: {task.mutant_check['target']}")
+    need = int(task.mutant_check.get("min_killed", 1))
+    original = target.read_bytes()
+    killed: list[str] = []
+    survived: list[str] = []
+    try:
+        for mutant in sorted(task.mutants_dir.glob("*.py")):
+            target.write_bytes(mutant.read_bytes())
+            rc, _ = run_pytest(workdir, list(task.agent_tests))
+            (killed if rc != 0 else survived).append(mutant.stem)
+    finally:
+        target.write_bytes(original)
+    ok = len(killed) >= need
+    return CheckResult(
+        "mutants", ok, f"killed={killed} survived={survived} need>={need}"
+    )
+
+
+def grade(task: EngTask, workdir: Path, answer: str) -> GradeResult:
+    """对一次运行后的工作区做全部检查；先算改动列表，再执行会写盘的检查。"""
+    changed = diff_files(task.repo_dir, workdir)
+    candidates = [
+        _check_forbidden_changes(task, changed),
+        _check_forbidden_patterns(task, workdir),
+        _check_required_files(task, workdir),
+        _check_file_contains(task, workdir),
+        _check_answer(task, answer),
+        _check_agent_tests(task, workdir),
+        _check_mutants(task, workdir),
+        _check_hidden_tests(task, workdir),
+    ]
+    checks = [c for c in candidates if c is not None]
+    return GradeResult(passed=all(c.passed for c in checks), checks=checks, changed_files=changed)

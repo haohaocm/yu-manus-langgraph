@@ -49,6 +49,34 @@ def test_chat_js_wires_apis_and_ide():
     assert "termLog" in js
     assert "EventSource" in js
     assert "yu_manus_chat_sessions" in js
+    # FE-PENDING-THREAD：占位符不得当真实 thread_id 续聊
+    assert "isRealThreadId" in js
+    assert "THREAD_PLACEHOLDER" in js
+    assert "scrubInvalidSessions" in js
+    assert 'upsertSession(currentThread || "(pending)"' not in js
+
+
+def test_chat_js_file_tree_icons():
+    """FE-IDE-ICONS T0：文件树用 fileIcon 内联 SVG，不再写死 [D]/[F]。"""
+    js = (_STATIC_DIR / "chat" / "chat.js").read_text(encoding="utf-8")
+    assert "function fileIcon" in js
+    assert "FILE_ICON_TYPES" in js
+    assert '"[D]"' not in js
+    assert '"[F]"' not in js
+    css = (_STATIC_DIR / "chat" / "chat.css").read_text(encoding="utf-8")
+    assert ".ico-dir" in css
+    assert ".ico-py" in css
+
+
+def test_chat_js_input_editable_while_running():
+    """FE-IDE-ICONS T1：运行中输入框不锁（可打草稿），发送按钮仍禁用。"""
+    js = (_STATIC_DIR / "chat" / "chat.js").read_text(encoding="utf-8")
+    assert "el.input.disabled = on" not in js
+    assert "el.btnSend.disabled = on" in js
+    assert "INPUT_PLACEHOLDER_RUNNING" in js
+    # 运行中先判 running 再清空输入，草稿不丢
+    send_body = js.split("function sendMessage", 1)[1].split("function resumeHitl", 1)[0]
+    assert send_body.index("running) return") < send_body.index('el.input.value = ""')
 
 
 def test_chat_css_ide_layout():

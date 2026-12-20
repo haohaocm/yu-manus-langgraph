@@ -15,7 +15,12 @@ from app.context.credibility import apply_cred_to_tool_messages, format_cred_usa
 from app.context.dump import dump_projected_messages
 from app.context.memories import SessionMemory
 from app.context.project import build_model_context
-from app.context.token_budget import trim_messages_to_budget
+from app.context.token_budget import (
+    TrimResult,
+    effective_context_budget,
+    estimate_tools_tokens,
+    trim_messages_to_budget,
+)
 from app.evaluation.tool_failure_feedback import (
     build_tool_failure_records,
     format_tool_failed_block,
@@ -30,6 +35,12 @@ from app.graph.ending import (
     should_end,
 )
 from app.classify import classify_plan_need
+from app.reason_task import (
+    block_disallowed_tool_calls,
+    build_reason_policy_prompt,
+    classify_task_type,
+    filter_tools_for_task_type,
+)
 from app.plan import (
     Plan,
     build_replan_human_message,
@@ -40,12 +51,22 @@ from app.plan import (
     parse_plan_output,
     should_enter_replan,
 )
+from app.graph.toolcall_fallback import (
+    build_retry_prompt,
+    has_leaked_tool_call,
+    parse_leaked_tool_calls,
+)
 from app.rewrite import rewrite_query
 from app.tools.explore_tools import (
     get_last_explore_report,
     parse_explore_report_from_tool_content,
 )
-from app.evaluation import update_plan_after_tools_with_eval, verify_task
+from app.evaluation import (
+    VerifyTaskResult,
+    update_plan_after_tools_with_eval,
+    verify_edit_evidence,
+    verify_task,
+)
 from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.hitl.reject_recovery import apply_hitl_reject_recovery
 from app.tools.path_sandbox import get_workspace_root
@@ -119,18 +140,101 @@ _TERMINAL_FOR_SUMMARIZE = frozenset(
 )
 
 
+def _context_budget(settings: Any, tools_tokens: int = 0) -> int:
+    """
+    CTX-8K：由配置推导本次请求的消息 token 预算。
+
+    窗口（``model_context_window``）扣除输出预留、安全余量与工具定义；
+    显式 ``context_token_budget > 0`` 时取较小值；窗口为 0 时退回显式预算（0=不裁）。
+    """
+    return effective_context_budget(
+        context_window=int(settings.model_context_window),
+        max_output_tokens=int(settings.llm_max_output_tokens),
+        safety_margin=int(settings.context_safety_margin),
+        tools_tokens=int(tools_tokens),
+        explicit_budget=int(settings.context_token_budget),
+    )
+
+
+def _attach_context_trim_meta(ai: AIMessage, trim: TrimResult, tools_tokens: int) -> None:
+    """
+    把本步进模估算写进 ``ai.additional_kwargs["context_trim"]``（不发给模型）。
+
+    供 EVAL-ENG 统计裁剪次数，并与 vLLM 返回的真实 ``prompt_tokens`` 对比校准估算系数。
+    """
+    try:
+        ai.additional_kwargs["context_trim"] = {
+            "trimmed": bool(trim.trimmed),
+            "budget": int(trim.budget),
+            "tokens_before": int(trim.tokens_before),
+            "tokens_after": int(trim.tokens_after),
+            "tools_tokens": int(tools_tokens),
+            "est_prompt_tokens": int(trim.tokens_after) + int(tools_tokens),
+        }
+    except Exception:  # noqa: BLE001 — 假模型返回的对象可能不可写，只影响统计
+        pass
+
+
+def _recover_leaked_tool_calls(
+    ai: AIMessage,
+    llm_with_tools: Any,
+    invoke_messages: list,
+    bound_tools: list,
+    settings: Any,
+    logs: list[str],
+    step: int,
+) -> AIMessage:
+    """
+    处理「tool call 漏成正文」：``tool_calls`` 为空但 content 含 ``<tool_call>`` 时，
+    先宽容解析成结构化调用；解析失败则在本步内带错误提示重新请求模型（最多 N 次）。
+
+    返回最终采用的 AIMessage；``additional_kwargs["toolcall_fallback"]`` 记录
+    ``parsed``（兜底解析出的调用数）与 ``retries``（重新请求次数），供评测统计。
+    失败的中间回复与提示不写入 state，避免污染对话历史。
+    """
+    if not bool(getattr(settings, "toolcall_fallback_enabled", True)):
+        return ai
+    max_retries = max(0, int(getattr(settings, "toolcall_fallback_max_retries", 2)))
+    allowed = {str(getattr(t, "name", "")) for t in bound_tools if getattr(t, "name", "")}
+    retries = 0
+    convo = list(invoke_messages)
+    while not ai.tool_calls and has_leaked_tool_call(_message_content_text(ai.content)):
+        parsed = parse_leaked_tool_calls(_message_content_text(ai.content), allowed)
+        if parsed.ok:
+            logs.append(f"step{step} : toolcall_fallback parsed={len(parsed.tool_calls)} retries={retries}")
+            return AIMessage(
+                content=parsed.thought,
+                tool_calls=parsed.tool_calls,
+                response_metadata=dict(ai.response_metadata or {}),
+                additional_kwargs={
+                    "toolcall_fallback": {"parsed": len(parsed.tool_calls), "retries": retries}
+                },
+                id=ai.id,
+            )
+        if retries >= max_retries:
+            logs.append(f"step{step} : toolcall_fallback gave up after {retries} retries: {parsed.errors}")
+            break
+        retries += 1
+        logs.append(f"step{step} : toolcall_fallback retry {retries}: {parsed.errors}")
+        convo += [ai, HumanMessage(content=build_retry_prompt(parsed.errors))]
+        ai = llm_with_tools.invoke(convo)
+    if retries:
+        kwargs = dict(ai.additional_kwargs or {})
+        kwargs["toolcall_fallback"] = {"parsed": 0, "retries": retries}
+        ai = ai.model_copy(update={"additional_kwargs": kwargs})
+    return ai
+
+
 def make_reason_node(model: BaseChatModel, tools: list):
     """
     工厂：生成 reason 节点闭包。
 
     对齐 Java ToolCallAgent.think：
     - 每轮追加 NEXT_STEP_PROMPT
-    - bind_tools 后由模型决定是否调用工具
+    - 按 task_type 过滤后再 bind_tools，由模型决定是否调用工具
     - 无 tool_calls → completed（随后 summarize）
     - 步数超限 → budget_exceeded
     """
-    llm_with_tools = model.bind_tools(tools)
-
     def reason(state: dict, config: Optional[RunnableConfig] = None) -> dict:
         """思考一步；若已置取消旗标则写 cancelled 并跳过模型。"""
         conf = (config or {}).get("configurable") or {}
@@ -223,13 +327,22 @@ def make_reason_node(model: BaseChatModel, tools: list):
             list(state.get("last_tool_errors") or [])
         )
         workspace_fact = format_workspace_fact_line(settings=settings)
-        long_mem_block = format_long_mem_reason_block(settings=settings)
+        focus = str(state.get("long_mem_focus_dir") or ".").strip() or "."
+        long_mem_block = format_long_mem_reason_block(
+            settings=settings, focus=focus
+        )
+        policy_block = build_reason_policy_prompt(
+            state.get("task_type"),
+            task_text=effective_user_task(state),
+            settings=settings,
+        )
         chunks = [
             c
             for c in (
                 plan_ctx,
                 workspace_fact,
                 long_mem_block,
+                policy_block,
                 eval_block,
                 task_block,
                 tool_fail_block,
@@ -244,17 +357,21 @@ def make_reason_node(model: BaseChatModel, tools: list):
             *ctx.messages,
             HumanMessage(content=next_prompt),
         ]
-        # TOK-1：进模硬上限（budget<=0 关闭）；只裁本轮副本
-        trim = trim_messages_to_budget(
-            invoke_messages,
-            int(settings.context_token_budget),
-            chars_per_token=float(settings.context_chars_per_token),
+        # T2：按本轮 task_type 过滤后再 bind，模型只能点名白名单内工具
+        bound_tools = filter_tools_for_task_type(
+            tools, state.get("task_type"), settings=settings
         )
+        # TOK-1 + CTX-8K：按窗口扣除输出 / 工具定义 / 余量后得到消息预算；只裁本轮副本
+        cpt = float(settings.context_chars_per_token)
+        tools_tokens = estimate_tools_tokens(bound_tools, chars_per_token=cpt)
+        budget = _context_budget(settings, tools_tokens)
+        trim = trim_messages_to_budget(invoke_messages, budget, chars_per_token=cpt)
         invoke_messages = list(trim.messages)
         if trim.trimmed:
             logs.append(
                 f"step{step} : context_trimmed "
-                f"~{trim.tokens_before}->{trim.tokens_after}/{trim.budget}"
+                f"~{trim.tokens_before}->{trim.tokens_after}/{trim.budget} "
+                f"(tools~{tools_tokens})"
             )
         if bool(settings.context_dump_projection):
             dump_projected_messages(
@@ -269,7 +386,14 @@ def make_reason_node(model: BaseChatModel, tools: list):
                     "context_trimmed": trim.trimmed,
                 },
             )
+        llm_with_tools = (
+            model.bind_tools(bound_tools) if bound_tools else model
+        )
         ai: AIMessage = llm_with_tools.invoke(invoke_messages)
+        ai = _recover_leaked_tool_calls(
+            ai, llm_with_tools, invoke_messages, bound_tools, settings, logs, step
+        )
+        _attach_context_trim_meta(ai, trim, tools_tokens)
 
         tool_calls = ai.tool_calls or []
         thought = (ai.content or "").strip()
@@ -303,6 +427,7 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
     工厂：生成 tools 节点。
 
     内部用 LangGraph 预置 ToolNode 执行 tool_calls；
+    T2 开启时先拦截当前 task_type 不允许的工具，并把错误 ToolMessage 回喂。
     若 ``TOOL_BATCH_PATH_AWARE`` 开启，则先按路径冲突切批：批间顺序、批内仍可并行。
     仅当执行到 terminate 时写入 completed/abandoned（随后 summarize）。
     普通工具失败不在此结束。
@@ -313,19 +438,39 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
 
     def tools_node(state: dict, config: Optional[RunnableConfig] = None) -> dict:
         settings = get_settings()
-        if bool(getattr(settings, "tool_batch_path_aware", True)):
-            result = invoke_tool_node_path_aware(
-                base,
-                state,
-                root=get_workspace_root(settings),
-                config=config,
-            )
+        exec_state, blocked_msgs, blocked_names = block_disallowed_tool_calls(
+            state, settings=settings
+        )
+        last_ai = (exec_state.get("messages") or [None])[-1]
+        remaining_calls = list(getattr(last_ai, "tool_calls", None) or []) if last_ai else []
+
+        if blocked_msgs and not remaining_calls:
+            result = {"messages": list(blocked_msgs)}
         else:
-            result = base.invoke(state, config) if config is not None else base.invoke(state)
+            if bool(getattr(settings, "tool_batch_path_aware", True)):
+                result = invoke_tool_node_path_aware(
+                    base,
+                    exec_state,
+                    root=get_workspace_root(settings),
+                    config=config,
+                )
+            else:
+                result = (
+                    base.invoke(exec_state, config)
+                    if config is not None
+                    else base.invoke(exec_state)
+                )
+            if blocked_msgs:
+                msgs = list(result.get("messages") or [])
+                result["messages"] = msgs + list(blocked_msgs)
         batch_sizes = result.pop("_tool_batch_sizes", None)
         messages = result.get("messages") or []
         logs: list[str] = list(state.get("step_logs") or [])
         step = int(state.get("step", 0))
+        if blocked_names:
+            logs.append(
+                f"step{step} : reason_task_tool_blocked={blocked_names}"
+            )
         if batch_sizes:
             logs.append(
                 f"step{step} : tool_batches={len(batch_sizes)} sizes={batch_sizes}"
@@ -374,6 +519,18 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
             updates["evidence_creds"] = prev_creds + cred_patch
         # 每轮覆盖：有失败则写入，无失败则清空，避免陈旧摘要误导 reason
         updates["last_tool_errors"] = list(fail_records)
+
+        # LONG-MEM-NEST N2：文件/shell 成功后更新长期记忆焦点目录
+        from app.context.long_mem.nest import focus_rel_after_tool_round
+
+        new_focus = focus_rel_after_tool_round(
+            prior_messages=list(state.get("messages") or []),
+            tool_messages=tool_msgs,
+            settings=settings,
+        )
+        if new_focus is not None:
+            updates["long_mem_focus_dir"] = new_focus
+            logs.append(f"step{step} : long_mem_focus={new_focus}")
 
         # 优先从本轮 AI 的 terminate 参数取 outcome（比解析返回串更稳）
         terminate_args = _last_terminate_args(state.get("messages") or [])
@@ -591,6 +748,34 @@ def make_replan_node(model: BaseChatModel):
     return replan_node
 
 
+def make_task_clf_node():
+    """
+    REASON-TASK T0：按有效任务文本判定类型，写入 state。
+
+    不改路由；plan_clf 仍只决定要不要出计划。
+    reason 按 task_type 注入 policy（T1）并过滤工具（T2）。
+    """
+
+    def task_clf_node(state: dict) -> dict:
+        """执行任务类型分类并追加 step_logs。"""
+        logs: list[str] = list(state.get("step_logs") or [])
+        user_q = effective_user_task(state)
+        verdict = classify_task_type(user_q)
+        logs.append(
+            f"task_clf : type={verdict.task_type.value} "
+            f"source={verdict.source} reason={verdict.reason}"
+        )
+        return {
+            "task_type": verdict.task_type.value,
+            "task_type_reason": verdict.reason,
+            "task_type_source": verdict.source,
+            "step_logs": logs,
+            "status": "running",
+        }
+
+    return task_clf_node
+
+
 def make_plan_clf_node(model: BaseChatModel):
     """
     入口分流节点：hybrid/rules/llm 判定是否需要显式 plan，写入 state 供路由与日志。
@@ -664,13 +849,69 @@ def make_verify_task_node():
             require_plan_done=bool(settings.plan_verify_require_plan_done),
             require_tests=require_tests,
         )
+
+        # 改代码类任务的本轮证据门禁：独立于旧计划门禁，只在已准备正常收尾时生效。
+        gate_patch: dict = {}
+        gate_waived = False
+        gate_blocks = 0
+        edit_result = None
+        if (
+            bool(settings.verify_edit_gate_enabled)
+            and str(state.get("task_type") or "") == "edit"
+            and str(state.get("status") or "") in {"completed", "finished"}
+        ):
+            edit_result = verify_edit_evidence(
+                _current_turn_messages(list(state.get("messages") or [])),
+                get_workspace_root(settings),
+                task_text=effective_user_task(state),
+            )
+            gate_blocks = max(0, int(state.get("edit_gate_blocks") or 0))
+            max_blocks = max(0, int(settings.verify_edit_gate_max_blocks))
+            if edit_result.passed:
+                if result.passed:
+                    result = VerifyTaskResult(
+                        True,
+                        result.reason,
+                        checks=result.checks + edit_result.checks,
+                    )
+            elif gate_blocks >= max_blocks:
+                gate_waived = True
+                waived_reason = f"edit gate waived after {gate_blocks} blocks: {edit_result.reason}"
+                result = VerifyTaskResult(
+                    result.passed,
+                    f"{result.reason}; {waived_reason}" if result.reason else waived_reason,
+                    checks=result.checks + edit_result.checks,
+                )
+            else:
+                gate_patch["edit_gate_blocks"] = gate_blocks + 1
+                if result.passed:
+                    result = VerifyTaskResult(
+                        False,
+                        edit_result.reason,
+                        checks=result.checks + edit_result.checks,
+                    )
+                else:
+                    result = VerifyTaskResult(
+                        False,
+                        result.reason,
+                        checks=result.checks + edit_result.checks,
+                    )
+
         logs.append(
             f"verify_task : passed={result.passed} reason={result.reason}"
         )
         patch: dict = {
             "step_logs": logs,
             "last_task_verify": result.as_dict(),
+            **gate_patch,
         }
+        if gate_waived and edit_result is not None and result.passed:
+            existing_end = str(state.get("end_reason") or "").strip()
+            note = (
+                f"未通过自检（VERIFY-GATE 拦截 {gate_blocks} 次后放行）："
+                f"{edit_result.reason[:300]}"
+            )
+            patch["end_reason"] = f"{existing_end}；{note}" if existing_end else note
         if result.passed:
             return patch
 
@@ -718,9 +959,10 @@ def make_summarize_node(model: BaseChatModel):
         status = state.get("status") or "completed"
         end_reason = state.get("end_reason") or ""
         history = list(state.get("messages") or [])
+        turn = _current_turn_messages(history)
 
-        user_question = _first_user_question(history)
-        tool_digest = _tool_results_digest(history)
+        user_question = _first_user_question(turn)
+        tool_digest = _tool_results_digest(turn)
         # 步骤日志也可能含大段 stdout；进模前再 trim，此处先截断防爆
         log_text = "\n".join(logs) if logs else "(no step logs)"
         if len(log_text) > 6000:
@@ -739,11 +981,11 @@ def make_summarize_node(model: BaseChatModel):
                 )
             ),
         ]
-        # TOK-1-SUM：总结出口同样走进模硬帽（与 reason 共用预算配置）
+        # TOK-1-SUM + CTX-8K：总结出口同样按窗口推导预算（不 bind 工具，故工具定义为 0）
         settings = get_settings()
         trim = trim_messages_to_budget(
             prompt,
-            int(settings.context_token_budget),
+            _context_budget(settings),
             chars_per_token=float(settings.context_chars_per_token),
         )
         prompt = list(trim.messages)
@@ -896,6 +1138,22 @@ def _last_terminate_args(messages: list) -> dict | None:
                 return dict(args) if isinstance(args, dict) else {}
         break
     return None
+
+
+def _current_turn_messages(messages: list) -> list:
+    """
+    截取本轮消息：从最后一条真实用户 HumanMessage（跳过 reason 注入控制块）到末尾。
+
+    续聊时 messages 含整段会话历史；summarize 只应看本轮问题与本轮 ToolMessage。
+    找不到真实用户消息时返回全量（兼容异常或旧 checkpoint）。
+    """
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if isinstance(msg, HumanMessage):
+            text = _message_content_text(msg.content).strip()
+            if text and not is_reason_control_human(text):
+                return list(messages[idx:])
+    return list(messages)
 
 
 def _first_user_question(messages: list) -> str:

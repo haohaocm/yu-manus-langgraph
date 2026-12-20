@@ -16,7 +16,8 @@ from app.tools.path_sandbox import (
     PathSandboxError,
     get_workspace_root,
     project_root,
-    resolve_safe,
+    read_path_deny_reason,
+    resolve_read_safe,
 )
 
 # 防止一次列出/读入/命中过多撑爆上下文
@@ -33,10 +34,11 @@ def list_dir_entries(
     *,
     root: Path | None = None,
     max_entries: int = _DEFAULT_MAX_ENTRIES,
+    settings: Settings | None = None,
 ) -> str:
-    """列出目录项；返回文本。越界/错误以 ``error:`` 前缀说明（便于回喂模型）。"""
+    """列出目录项；返回文本。越界/敏感路径/错误以 ``error:`` 前缀说明（便于回喂模型）。"""
     try:
-        target = resolve_safe(path, root=root)
+        target = resolve_read_safe(path, root=root, settings=settings)
     except PathSandboxError as exc:
         return f"error: {exc}"
 
@@ -74,6 +76,7 @@ def read_file_text(
     limit: int = 200,
     root: Path | None = None,
     max_chars: int = _DEFAULT_MAX_CHARS,
+    settings: Settings | None = None,
 ) -> str:
     """
     按行读取文本文件。
@@ -82,7 +85,7 @@ def read_file_text(
     - limit: 最多返回多少行
     """
     try:
-        target = resolve_safe(path, root=root)
+        target = resolve_read_safe(path, root=root, settings=settings)
     except PathSandboxError as exc:
         return f"error: {exc}"
 
@@ -130,11 +133,12 @@ def grep_text(
     glob: str = "*",
     root: Path | None = None,
     max_matches: int = _DEFAULT_MAX_MATCHES,
+    settings: Settings | None = None,
 ) -> str:
     """
-    在工作区内按正则搜索文本行（跨平台纯 Python，不调用 Linux grep / Windows findstr）。
+    在允许的读路径上按正则搜索文本行（跨平台纯 Python，不调用 Linux grep / Windows findstr）。
 
-    - path: 文件或目录（相对工作根）
+    - path: 文件或目录（相对工作根，或开关打开时的根外路径）
     - glob: 仅当 path 为目录时，用于匹配文件名（如 ``*.py``）
     """
     if not (pattern or "").strip():
@@ -145,8 +149,9 @@ def grep_text(
     except re.error as exc:
         return f"error: invalid regex: {exc}"
 
+    s = settings or get_settings()
     try:
-        target = resolve_safe(path, root=root)
+        target = resolve_read_safe(path, root=root, settings=s)
     except PathSandboxError as exc:
         return f"error: {exc}"
 
@@ -154,7 +159,8 @@ def grep_text(
         if not target.exists():
             return f"error: path does not exist: {path}"
 
-        base = (root if root is not None else get_workspace_root()).resolve()
+        base = (root if root is not None else get_workspace_root(s)).resolve()
+        scope_on = bool(getattr(s, "fs_scope_read_enabled", True))
         files: list[Path] = []
         if target.is_file():
             files = [target]
@@ -165,11 +171,15 @@ def grep_text(
                         continue
                     if any(part in _SKIP_DIR_NAMES for part in child.parts):
                         continue
-                    try:
-                        child.resolve().relative_to(base)
-                    except ValueError:
+                    resolved_child = child.resolve()
+                    if read_path_deny_reason(resolved_child, settings=s):
                         continue
-                    files.append(child)
+                    if not scope_on:
+                        try:
+                            resolved_child.relative_to(base)
+                        except ValueError:
+                            continue
+                    files.append(resolved_child)
             except OSError as exc:
                 return f"error: cannot walk {path}: {exc}"
         else:
@@ -192,7 +202,7 @@ def grep_text(
             try:
                 rel = fp.resolve().relative_to(base).as_posix()
             except ValueError:
-                rel = fp.name
+                rel = fp.resolve().as_posix()
 
             for i, line in enumerate(text.splitlines(), start=1):
                 if rx.search(line):
@@ -225,8 +235,8 @@ def format_workspace_info(*, settings: Settings | None = None) -> str:
             f"workspace_root_config={raw}",
             f"workspace_root_abs={abs_root}",
             f"project_root={project_root()}",
-            "note: list_dir/read_file/write paths are relative to workspace_root_abs "
-            "(absolute paths under that root are also accepted by the sandbox).",
+            "note: list_dir/read_file/grep may use absolute paths outside workspace_root_abs "
+            "except sensitive deny-list paths; write_file/str_replace stay inside the workspace.",
         ]
     )
 
@@ -248,20 +258,25 @@ def workspace_info() -> str:
 
 @tool
 def list_dir(path: str = ".") -> str:
-    """List files and subdirectories under a path inside the workspace root.
+    """List files and subdirectories. Workspace-relative or absolute paths are OK.
+
+    Sensitive deny-list paths (keys, .ssh, .env, Windows system dirs, ...) are rejected.
+    Writes still stay inside the workspace root.
 
     Args:
-        path: Relative path from workspace root (use "." for root).
+        path: Relative path from workspace root, or an absolute path (use "." for root).
     """
     return list_dir_entries(path)
 
 
 @tool
 def read_file(path: str, offset: int = 1, limit: int = 200) -> str:
-    """Read a text file inside the workspace root (line slice).
+    """Read a text file (line slice). Workspace-relative or absolute paths are OK.
+
+    Sensitive deny-list paths are rejected. Writes still stay inside the workspace root.
 
     Args:
-        path: Relative path from workspace root.
+        path: Relative path from workspace root, or an absolute path.
         offset: 1-based start line (default 1).
         limit: Max number of lines to return (default 200).
     """
@@ -272,9 +287,11 @@ def read_file(path: str, offset: int = 1, limit: int = 200) -> str:
 def grep(pattern: str, path: str = ".", glob: str = "*") -> str:
     """Search file contents with a regular expression (cross-platform; not the OS grep binary).
 
+    May search outside the workspace except sensitive deny-list paths.
+
     Args:
         pattern: Regular expression to search for.
-        path: File or directory under workspace root (default ".").
+        path: File or directory; relative to workspace root or absolute (default ".").
         glob: Filename pattern when searching a directory (e.g. "*.py").
     """
     return grep_text(pattern, path, glob=glob)

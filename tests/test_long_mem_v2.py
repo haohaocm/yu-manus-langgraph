@@ -35,7 +35,8 @@ def test_append_auto_rules_preserves_human(tmp_path: Path):
         "# Agent rules\n\n## Human\n\n- keep me\n\n## Auto\n\n",
         encoding="utf-8",
     )
-    mem.append_auto_rules(["必须用真实 DB"], tmp_path)
+    _snap, added = mem.append_auto_rules(["必须用真实 DB"], tmp_path)
+    assert added == ("必须用真实 DB",)
     text = (tmp_path / "agent.md").read_text(encoding="utf-8")
     sec = parse_agent_md_sections(text)
     assert "keep me" in sec.human

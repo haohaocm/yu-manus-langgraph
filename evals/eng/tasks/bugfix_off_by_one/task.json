@@ -1,0 +1,9 @@
+{
+  "id": "bugfix_off_by_one",
+  "title": "修分页少最后一页",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "prompt": "pager.py 的分页结果总是少最后一页：例如 5 条数据每页 2 条，应该得到 3 页，现在不对；4 条数据每页 2 条也少一页。请修复 paginate 和 page_count，保证能整除和不能整除时都正确，空列表返回空列表 / 0 页，page_size<=0 仍抛 ValueError。",
+  "max_steps": 16,
+  "reference_answer": "已修复 paginate 的 range 上界和 page_count 的向上取整。"
+}
