@@ -93,13 +93,92 @@ If you determine the task cannot be completed with available tools/context, call
 Do not treat ordinary tool errors as a reason to stop immediately; adjust arguments or try another tool when appropriate.
 """.strip()
 
+# ---------- PROMPT-SLIM T0：按需拼装的精简块（规则不减，去掉重复与无关段） ----------
+
+_SLIM_CORE = """
+[next_step]
+Pick the right tool(s) for the current goal, or call `terminate` when done.
+- Parallelize independent read calls; never invent file paths or contents—rely only on tool results.
+- Ordinary tool errors are recoverable: adjust arguments or try another tool.
+- When done: call `terminate(outcome="success", reason=...)`. If impossible: `terminate(outcome="abandon", reason=...)`.
+""".strip()
+
+_SLIM_PLAN = """
+Plan rules (a "Current task plan" block is above):
+- Plan is HARD progress (source of truth); chat history / [context_projection] are facts only and must NOT override the plan cursor.
+- Finish the marked current step (→) before later steps; always follow the latest Plan version and do not invent a full replan.
+""".strip()
+
+_SLIM_READ_TOOLS = """
+Workspace read/search routing (paths relative to WORKSPACE_ROOT):
+- Workspace absolute path / WORKSPACE_ROOT question → call `workspace_info` first and report `workspace_root_abs` (never claim there is no absolute path).
+- Exact symbol / error string → `grep`; topical / natural-language query → `semantic_search` (query is meaning text, not a folder path; only pass `rebuild=true` after external/shell edits).
+- Multi-hop repo exploration → `explore_codebase`; unknown layout → `list_dir`; known path → `read_file` (use offset/limit if long).
+""".strip()
+
+_SLIM_WRITE_SHELL = """
+Edit & shell rules:
+- New file → `write_file` (prefer `outputs/...` for deliverables). Small edit to an existing file → `read_file` first, then `str_replace` with exact `old`/`new`.
+- Adding a function/class/field to an existing file is a partial edit (`str_replace`), not `write_file`. `write_file` on an existing file DELETES everything not in `content`—only do it after `read_file` and keep untouched code.
+- JSON tool args: use single `\\n` and `\\"` (never double-escape `\\\\n`); prefer small `str_replace` calls for quote-heavy code.
+- Verify with `run_shell` (e.g. pytest) AFTER writes; do not use `run_shell` to read files or run destructive system commands. Never claim edits succeeded without an `ok` tool result.
+""".strip()
+
+_SLIM_MCP = """
+MCP tools: call `mcp_list_tools` → `mcp_tool_schema` (read schema first) → `mcp_call` (or `mcp_call_many` with JSON array).
+""".strip()
+
+_SLIM_PERSISTED = (
+    "Large outputs: if a result starts with `[tool_result_persisted]`, use `read_file` on its `path=` when you need more than the preview."
+)
+
+_SLIM_PROJECTION = (
+    "Compressed history: treat `[context_projection]` as earlier summary/pointers; `read_file` listed paths for details."
+)
+
+
+def build_next_step_prompt(
+    *,
+    has_plan: bool = False,
+    task_type: str | None = None,
+    has_mcp: bool = False,
+    has_persisted: bool = False,
+    has_projection: bool = False,
+    slim: bool = True,
+) -> str:
+    """
+    PROMPT-SLIM T0：按当前轮次实际上下文拼装 reason 末尾控制块。
+
+    - ``slim=False``：返回旧全量 ``NEXT_STEP_PROMPT``（一键回退）；
+    - ``slim=True``：总是发核心块，再按 ``has_plan`` / ``task_type`` / ``has_mcp`` /
+      ``has_persisted`` / ``has_projection`` 按需追加对应精简块。
+    """
+    if not slim:
+        return NEXT_STEP_PROMPT
+
+    kind = (task_type or "general").strip().lower()
+    parts: list[str] = [_SLIM_CORE]
+    if has_plan:
+        parts.append(_SLIM_PLAN)
+    if kind != "qa":
+        parts.append(_SLIM_READ_TOOLS)
+    if kind in {"edit", "general"}:
+        parts.append(_SLIM_WRITE_SHELL)
+    if has_mcp:
+        parts.append(_SLIM_MCP)
+    if has_persisted:
+        parts.append(_SLIM_PERSISTED)
+    if has_projection:
+        parts.append(_SLIM_PROJECTION)
+    return "\n\n".join(parts)
+
 
 def is_reason_control_human(text: str) -> bool:
     """判断 HumanMessage 是否为 reason 注入的控制块（Plan / workspace / long_mem / NEXT_STEP），非真实用户问。"""
     t = (text or "").strip()
     if not t:
         return True
-    if t == NEXT_STEP_PROMPT:
+    if t == NEXT_STEP_PROMPT or t.startswith("[next_step]"):
         return True
     if t.startswith("Current task plan"):
         return True
@@ -109,11 +188,12 @@ def is_reason_control_human(text: str) -> bool:
         return True
     if t.startswith("[reason_policy]"):
         return True
-    # Plan / workspace / long_mem / reason_policy 与 NEXT_STEP 拼在同一条时
-    if NEXT_STEP_PROMPT in t and (
+    # Plan / workspace / long_mem / reason_policy 与 NEXT_STEP（或瘦身块）拼在同一条时
+    if (NEXT_STEP_PROMPT in t or "[next_step]" in t) and (
         "[workspace] abs=" in t
         or "[long_mem]" in t
         or "[reason_policy]" in t
+        or "Current task plan" in t
     ):
         return True
     return False

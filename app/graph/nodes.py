@@ -78,6 +78,7 @@ from app.prompts import (
     REPLAN_PROMPT,
     SUMMARIZE_PROMPT,
     SYSTEM_PROMPT,
+    build_next_step_prompt,
     is_reason_control_human,
 )
 from app.context.long_mem import format_long_mem_reason_block
@@ -337,6 +338,31 @@ def make_reason_node(model: BaseChatModel, tools: list):
             task_text=effective_user_task(state),
             settings=settings,
         )
+        # T2：按本轮 task_type 过滤后再 bind，模型只能点名白名单内工具
+        bound_tools = filter_tools_for_task_type(
+            tools, state.get("task_type"), settings=settings
+        )
+        has_mcp = any(
+            str(getattr(t, "name", "") or "").startswith("mcp_") for t in bound_tools
+        )
+        has_persisted = any(
+            isinstance(getattr(m, "content", None), str)
+            and "[tool_result_persisted]" in m.content
+            for m in ctx.messages
+        )
+        has_projection = any(
+            isinstance(getattr(m, "content", None), str)
+            and "[context_projection]" in m.content
+            for m in ctx.messages
+        )
+        next_step_block = build_next_step_prompt(
+            has_plan=bool(plan_ctx),
+            task_type=state.get("task_type"),
+            has_mcp=has_mcp,
+            has_persisted=has_persisted,
+            has_projection=has_projection,
+            slim=bool(getattr(settings, "prompt_slim_enabled", True)),
+        )
         chunks = [
             c
             for c in (
@@ -348,7 +374,7 @@ def make_reason_node(model: BaseChatModel, tools: list):
                 task_block,
                 tool_fail_block,
                 cred_hint,
-                NEXT_STEP_PROMPT,
+                next_step_block,
             )
             if c
         ]
@@ -358,10 +384,6 @@ def make_reason_node(model: BaseChatModel, tools: list):
             *ctx.messages,
             HumanMessage(content=next_prompt),
         ]
-        # T2：按本轮 task_type 过滤后再 bind，模型只能点名白名单内工具
-        bound_tools = filter_tools_for_task_type(
-            tools, state.get("task_type"), settings=settings
-        )
         # TOK-1 + CTX-8K：按窗口扣除输出 / 工具定义 / 余量后得到消息预算；只裁本轮副本
         cpt = float(settings.context_chars_per_token)
         tools_tokens = estimate_tools_tokens(bound_tools, chars_per_token=cpt)

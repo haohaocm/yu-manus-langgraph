@@ -220,6 +220,8 @@ class Settings(BaseSettings):
     toolcall_fallback_max_retries: int = 2
     # REASON-TASK T2：按类型收工具白名单；false=全量工具（仍受 HITL）
     reason_task_tool_filter_enabled: bool = True
+    # PROMPT-SLIM T0：按需拼装精简 NEXT_STEP_PROMPT；false=回退旧全量提示词
+    prompt_slim_enabled: bool = True
 
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）
