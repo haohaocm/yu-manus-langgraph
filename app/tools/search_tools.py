@@ -5,6 +5,8 @@
 - 索引范围由配置决定：WORKSPACE_ROOT + SEARCH_MODE（workspace|corpus）。
 - ``SEARCH_INCREMENTAL=true`` 时：写工具打脏标，本入口懒刷新脏 path；
   仅当需要全仓重扫时才 ``rebuild=true``。
+- IDX-RECONCILE：再开 ``SEARCH_RECONCILE_ENABLED`` 时，检索前比对文件指纹快照，
+  shell / IDE / git 等绕过写工具的增删改也并入同一次增量刷新。
 """
 
 from __future__ import annotations
@@ -20,11 +22,18 @@ from app.search.incremental import (
     refresh_hybrid_for_paths,
     take_dirty,
 )
+from app.search.reconcile import (
+    FileFingerprint,
+    diff_snapshots,
+    snapshot_workspace_files,
+)
 from app.search.scope import normalize_search_mode
 
 # 进程内懒缓存：避免每轮工具调用都重切块 / 重 embed
 _cached: HybridIndex | None = None
 _cached_key: tuple | None = None
+# IDX-RECONCILE：与 _cached 对应的文件指纹基线（None=尚无基线）
+_cached_snapshot: dict[str, FileFingerprint] | None = None
 
 
 def _cache_key(settings: Settings) -> tuple:
@@ -50,10 +59,40 @@ def _cache_key(settings: Settings) -> tuple:
 
 
 def clear_search_index_cache() -> None:
-    """测试或源码变更后清空进程内索引缓存。"""
-    global _cached, _cached_key
+    """测试或源码变更后清空进程内索引缓存（含对账快照基线）。"""
+    global _cached, _cached_key, _cached_snapshot
     _cached = None
     _cached_key = None
+    _cached_snapshot = None
+
+
+def _reconcile_enabled(settings: Settings) -> bool:
+    """对账需同时打开增量刷新与对账开关；增量关闭时保持「改了也要 rebuild」的旧约定。"""
+    return bool(getattr(settings, "search_incremental", True)) and bool(
+        getattr(settings, "search_reconcile_enabled", True)
+    )
+
+
+def _snapshot_or_none(settings: Settings) -> dict[str, FileFingerprint] | None:
+    """对账开时拍文件指纹快照；关闭或扫描失败返回 None（下次检索再补基线）。"""
+    if not _reconcile_enabled(settings):
+        return None
+    try:
+        return snapshot_workspace_files(settings=settings)
+    except Exception:  # noqa: BLE001 — 拍快照失败不影响检索
+        return None
+
+
+def _full_rebuild(settings: Settings, emb: Embedder, key: tuple) -> HybridIndex:
+    """全量重建索引：先拍快照再建（建索引期间的外部改动留给下次对账），清空脏集并同步 PG。"""
+    global _cached, _cached_key, _cached_snapshot
+    snapshot = _snapshot_or_none(settings)
+    _cached = build_hybrid_index(settings=settings, embedder=emb)
+    _cached_key = key
+    _cached_snapshot = snapshot
+    take_dirty()  # 全量重建后脏标无意义
+    _maybe_sync_cached_to_pg(_cached, settings)
+    return _cached
 
 
 def get_or_build_hybrid_index(
@@ -65,38 +104,44 @@ def get_or_build_hybrid_index(
     """
     懒建 hybrid 索引。
 
-    - ``rebuild=True`` 或缓存未命中：全量建索引，并清空脏集。
-    - 缓存命中且 ``SEARCH_INCREMENTAL``：若有脏 path，则 ``refresh_hybrid_for_paths``。
+    - ``rebuild=True`` 或缓存未命中：全量建索引，记录文件指纹基线，并清空脏集。
+    - 缓存命中：合并两路变化后一次 ``refresh_hybrid_for_paths``——
+      写工具登记的脏 path（``SEARCH_INCREMENTAL``），以及对账比出的外部增删改
+      （``SEARCH_RECONCILE_ENABLED``）。刷新成功更新基线；失败降级全量重建。
     """
-    global _cached, _cached_key
+    global _cached, _cached_snapshot
     s = settings or get_settings()
     key = _cache_key(s)
     emb = embedder or get_embedder(s)
 
     if rebuild or _cached is None or _cached_key != key:
-        _cached = build_hybrid_index(settings=s, embedder=emb)
-        _cached_key = key
-        take_dirty()  # 全量重建后脏标无意义
-        _maybe_sync_cached_to_pg(_cached, s)
-        return _cached
+        return _full_rebuild(s, emb, key)
 
+    written: frozenset[str] = frozenset()
     if bool(getattr(s, "search_incremental", True)) and peek_dirty():
-        dirty = take_dirty()
-        try:
-            # 成功时 refresh 内部已 maybe_sync_dirty_paths_to_pg（V4）
-            _cached = refresh_hybrid_for_paths(
-                _cached,
-                dirty,
-                settings=s,
-                embedder=emb,
-            )
-        except Exception:
-            # 增量失败：脏标加回并降级全量重建 + 全表写 PG
-            mark_dirty(dirty)
-            _cached = build_hybrid_index(settings=s, embedder=emb)
-            _cached_key = key
-            take_dirty()
-            _maybe_sync_cached_to_pg(_cached, s)
+        written = take_dirty()
+
+    external: frozenset[str] = frozenset()
+    new_snapshot = _snapshot_or_none(s)
+    if new_snapshot is not None:
+        if _cached_snapshot is None:
+            # 首次开对账（如运行中打开开关）：只建立基线，不追溯此前的改动
+            _cached_snapshot = new_snapshot
+        else:
+            external = diff_snapshots(_cached_snapshot, new_snapshot).changed
+
+    paths = written | external
+    if not paths:
+        return _cached
+    try:
+        # 成功时 refresh 内部已 maybe_sync_dirty_paths_to_pg（V4）
+        _cached = refresh_hybrid_for_paths(_cached, sorted(paths), settings=s, embedder=emb)
+        if new_snapshot is not None:
+            _cached_snapshot = new_snapshot
+    except Exception:
+        # 增量失败：写工具脏标加回并降级全量重建 + 全表写 PG
+        mark_dirty(written)
+        _full_rebuild(s, emb, key)
     return _cached
 
 

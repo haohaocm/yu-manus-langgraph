@@ -226,6 +226,8 @@ class Settings(BaseSettings):
     # CE-6 / IDX-WS：语料范围 / 切块 / 索引产物（路径相对 workspace）
     # search_mode：workspace=扫整个工作区；corpus=只扫 search_corpus_dir（旧 Demo 兼容）
     search_mode: str = "workspace"
+    # IDX-RECONCILE：检索前比对文件指纹，外部增删改也增量同步（需 search_incremental 同时为 true）
+    search_reconcile_enabled: bool = True
     search_corpus_dir: str = "artifacts/corpus"
     search_index_dir: str = "artifacts/search_index"
     search_chunk_lines: int = 40  # 行窗长度
