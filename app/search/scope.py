@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 
 from app.config import Settings, get_settings
@@ -54,15 +55,32 @@ def search_glob_patterns(settings: Settings | None = None) -> tuple[str, ...]:
     return globs if globs else ("*.py", "*.md", "*.txt")
 
 
+def _is_ignored_name(name: str, ignore: frozenset[str]) -> bool:
+    """单层目录名是否命中黑名单：精确同名，或匹配含 ``*``/``?`` 的通配项（如 ``pytest-of-*``）。"""
+    if name in ignore:
+        return True
+    return any(
+        ("*" in pat or "?" in pat) and fnmatch.fnmatchcase(name, pat)
+        for pat in ignore
+    )
+
+
 def path_has_ignored_dir(path: Path, ignore: frozenset[str]) -> bool:
-    """路径任意一层目录名落在 ignore 中则视为应跳过。"""
-    return any(part in ignore for part in path.parts)
+    """路径任意一层目录名命中 ignore（同名或通配）则视为应跳过。
+
+    调用方应传**相对扫描根**的路径；传绝对路径会让根之外的上级目录（如 pytest 的
+    ``pytest-of-<user>`` 临时根）误命中。
+    """
+    return any(_is_ignored_name(part, ignore) for part in path.parts)
 
 
 def should_skip_directory(dir_path: Path, settings: Settings | None = None) -> bool:
-    """扫描时是否跳过该目录（不进入其子树）。"""
+    """扫描时是否跳过该目录（不进入其子树）。
+
+    只看该目录自身名字（同名或通配）；逐层下钻时祖先已判过，不看根之外的上级目录。
+    """
     ignore = ignore_dir_names(settings)
-    return dir_path.name in ignore or path_has_ignored_dir(dir_path, ignore)
+    return _is_ignored_name(dir_path.name, ignore)
 
 
 def is_file_within_size_limit(

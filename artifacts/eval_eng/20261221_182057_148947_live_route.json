@@ -1,0 +1,997 @@
+{
+  "run_at": "2026-12-21 18:20:57",
+  "mode": "live_route",
+  "repeat": 1,
+  "llm_profile": "route(deepseek+local)",
+  "model": "qwen4-35b-a3b",
+  "summary": {
+    "runs_total": 12,
+    "runs_passed": 12,
+    "run_pass_rate": 1.0,
+    "tasks_total": 12,
+    "tasks_pass_at_k": 12,
+    "task_pass_rate": 1.0,
+    "avg_steps": 7.2,
+    "avg_tool_calls": 10.0,
+    "leaked_tool_call_runs": 0,
+    "truncated_runs": 0,
+    "syntax_rejected_total": 0,
+    "defs_rejected_total": 0,
+    "edit_gate_blocks_total": 0,
+    "edit_gate_blocked_runs": 0,
+    "completion_judge_blocks_total": 0,
+    "max_prompt_tokens": 7435,
+    "max_est_prompt_tokens": 6517,
+    "context_trims_total": 0,
+    "context_trimmed_runs": 0,
+    "max_est_ratio": 1.141,
+    "input_tokens_total": 450743,
+    "cached_input_tokens_total": 165504,
+    "output_tokens_total": 11622,
+    "reasoning_tokens_total": 0,
+    "fallback_runs": 1,
+    "by_difficulty": {
+      "medium": {
+        "tasks": 6,
+        "pass_at_k": 6
+      },
+      "easy": {
+        "tasks": 4,
+        "pass_at_k": 4
+      },
+      "hard": {
+        "tasks": 2,
+        "pass_at_k": 2
+      }
+    },
+    "failure_counts": {},
+    "per_task": {
+      "add_function_with_tests": {
+        "difficulty": "medium",
+        "category": "feature",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "bugfix_off_by_one": {
+        "difficulty": "easy",
+        "category": "bugfix",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "bugfix_with_failing_test": {
+        "difficulty": "easy",
+        "category": "bugfix",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "cli_add_flag": {
+        "difficulty": "medium",
+        "category": "feature",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "config_and_code": {
+        "difficulty": "medium",
+        "category": "multifile",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "edge_case_empty": {
+        "difficulty": "easy",
+        "category": "robustness",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "feature_across_modules": {
+        "difficulty": "hard",
+        "category": "multifile",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "fix_import_error": {
+        "difficulty": "medium",
+        "category": "bugfix",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "implement_stub_class": {
+        "difficulty": "medium",
+        "category": "implement",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "locate_and_explain": {
+        "difficulty": "easy",
+        "category": "qa",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "rename_across_files": {
+        "difficulty": "medium",
+        "category": "refactor",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      },
+      "write_tests_for_existing": {
+        "difficulty": "hard",
+        "category": "testing",
+        "attempts": 1,
+        "passes": 1,
+        "pass_at_k": true
+      }
+    },
+    "routing": true,
+    "route_cost_cny": 0.576054,
+    "route_cloud_calls": 86,
+    "route_local_calls": 38,
+    "escalated_runs": 1,
+    "by_route_tier": {
+      "mid": {
+        "runs": 7,
+        "passed": 7,
+        "escalated": 1,
+        "cost_cny": 0.388989,
+        "cloud_calls": 61,
+        "local_calls": 14
+      },
+      "low": {
+        "runs": 3,
+        "passed": 3,
+        "escalated": 0,
+        "cost_cny": 0.0,
+        "cloud_calls": 0,
+        "local_calls": 20
+      },
+      "high": {
+        "runs": 2,
+        "passed": 2,
+        "escalated": 0,
+        "cost_cny": 0.187065,
+        "cloud_calls": 25,
+        "local_calls": 4
+      }
+    },
+    "cost_cny": {
+      "total_cny": 0.145298,
+      "uncached_input_cny": 0.114096,
+      "cached_input_cny": 0.00331,
+      "output_cny": 0.027893,
+      "cache_hit_rate": 0.3672
+    }
+  },
+  "results": [
+    {
+      "task_id": "add_function_with_tests",
+      "difficulty": "medium",
+      "category": "feature",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Added slugify(text) to textutils.py (lowercase, strip, collapse non-alphanumeric runs to single hyphen, trim hyphens, empty for symbol-only input) and created tests/test_slugify.py with 6 tests; python -m pytest -q reports 7 passed.",
+      "answer": "已在 `textutils.py` 中新增函数 `slugify(text)`，并创建了 `tests/test_slugify.py` 文件，包含6条测试用例。运行 `python -m pytest -q` 测试，结果显示7条测试全部通过。任务已完成。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\add_function_with_tests_84tzbxgr",
+      "metrics": {
+        "steps": 7,
+        "tool_calls_total": 9,
+        "tool_calls": {
+          "list_dir": 2,
+          "read_file": 3,
+          "str_replace": 1,
+          "write_file": 1,
+          "run_shell": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 5457,
+        "max_est_prompt_tokens": 5186,
+        "context_trims": 0,
+        "est_ratio": 1.056,
+        "input_tokens_total": 33891,
+        "cached_input_tokens_total": 14976,
+        "output_tokens_total": 906,
+        "reasoning_tokens_total": 0,
+        "route_calls": 10,
+        "route_cloud_calls": 8,
+        "route_local_calls": 2,
+        "route_latency_s": 12.94,
+        "route_cost_cny": 0.046792,
+        "elapsed_s": 22.1
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "required_files",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "agent_tests",
+            "passed": true,
+            "detail": "rc=0\n......                                                                   [100%]\n6 passed in 0.05s"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n........                                                                 [100%]\n8 passed in 0.01s"
+          }
+        ],
+        "changed_files": [
+          "tests/test_slugify.py",
+          "textutils.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "bugfix_off_by_one",
+      "difficulty": "easy",
+      "category": "bugfix",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "修复了 pager.py：paginate 的 range 上界由 len(items)-page_size 改为 len(items)（不再丢最后一页），page_count 改为向上取整 (total+page_size-1)//page_size。验证：5/2→3页、4/2→2页、空列表→[]/0，page_size<=0 仍抛 ValueError。",
+      "answer": "已经修复了 `pager.py` 中的 `paginate` 和 `page_count` 函数。现在，`paginate` 函数的 `range` 上界由 `len(items)-page_size` 改为 `len(items)`，确保不再丢失最后一页。`page_count` 函数改为向上取整 `(total+page_size-1)//page_size`，以确保在不能整除时也正确计算页数。\n\n验证结果如下：\n- 5 条数据每页 2 条，现在得到 3 页。\n- 4 条数据每页 2 条，现在得到 2 页。\n- 空列表返回空列表和 0 页。\n- `page_size<=0` 仍抛出 `ValueError`。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\bugfix_off_by_one_b88unmg7",
+      "metrics": {
+        "steps": 9,
+        "tool_calls_total": 10,
+        "tool_calls": {
+          "read_file": 3,
+          "list_dir": 1,
+          "run_shell": 3,
+          "str_replace": 2,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 5745,
+        "max_est_prompt_tokens": 5307,
+        "context_trims": 0,
+        "est_ratio": 1.083,
+        "input_tokens_total": 44661,
+        "cached_input_tokens_total": 18432,
+        "output_tokens_total": 820,
+        "reasoning_tokens_total": 0,
+        "route_calls": 12,
+        "route_cloud_calls": 10,
+        "route_local_calls": 2,
+        "route_latency_s": 13.93,
+        "route_cost_cny": 0.060888,
+        "elapsed_s": 135.6,
+        "first_attempt": {
+          "route_tier": "low",
+          "status": "",
+          "failure_category": "exception",
+          "steps": null,
+          "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\bugfix_off_by_one_kpekq4hk",
+          "route_cost_cny": 0.0
+        }
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n......                                                                   [100%]\n6 passed in 0.03s"
+          }
+        ],
+        "changed_files": [
+          "pager.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": true
+    },
+    {
+      "task_id": "bugfix_with_failing_test",
+      "difficulty": "easy",
+      "category": "bugfix",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "已修复 temperature.py 文件中的实现，使得 tests/test_temperature.py 中的所有测试都通过了。",
+      "answer": "已经修复了 `temperature.py` 文件中的 `c_to_f` 函数实现，现在所有测试都通过了。具体的修改是将 `c_to_f` 函数中的减号改为加号，即 `return celsius * 9 / 5 + 32`。运行测试确认所有测试都已通过。任务已完成。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\bugfix_with_failing_test_tkbq4jun",
+      "metrics": {
+        "steps": 5,
+        "tool_calls_total": 5,
+        "tool_calls": {
+          "run_shell": 2,
+          "read_file": 1,
+          "str_replace": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 4883,
+        "max_est_prompt_tokens": 4841,
+        "context_trims": 0,
+        "est_ratio": 1.009,
+        "input_tokens_total": 22717,
+        "cached_input_tokens_total": 0,
+        "output_tokens_total": 505,
+        "reasoning_tokens_total": 0,
+        "route_calls": 8,
+        "route_cloud_calls": 0,
+        "route_local_calls": 8,
+        "route_latency_s": 32.16,
+        "route_cost_cny": 0.0,
+        "elapsed_s": 40.5
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "forbidden_changes",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n........                                                                 [100%]\n8 passed in 0.04s"
+          }
+        ],
+        "changed_files": [
+          "temperature.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "low",
+      "escalated": false
+    },
+    {
+      "task_id": "cli_add_flag",
+      "difficulty": "medium",
+      "category": "feature",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Added --dry-run flag to cleanup.py: prints 'would delete: <path>' without deleting when enabled, keeps 'deleted: <path>' behavior otherwise, and returns the matched file count in both modes. Verified manually with a temp directory (dry-run returned 2 and left files intact; real run deleted both and returned 2).",
+      "answer": "已经为 `cleanup.py` 增加了 `--dry-run` 参数。启用该参数时，脚本将不会删除任何文件，而是对每个匹配的文件打印一行 'would delete: <路径>'。不启用时，脚本的行为保持不变，即删除文件并打印 'deleted: <路径>'。两种模式下，`main` 函数返回的都是匹配到的文件数。\n\n手动验证结果显示，在临时目录中，`--dry-run` 模式返回了 2 并且没有删除文件，而实际运行模式删除了两个文件并返回了 2。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\cli_add_flag_7fy4o55n",
+      "metrics": {
+        "steps": 8,
+        "tool_calls_total": 9,
+        "tool_calls": {
+          "list_dir": 1,
+          "read_file": 3,
+          "str_replace": 1,
+          "run_shell": 3,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 5783,
+        "max_est_prompt_tokens": 5326,
+        "context_trims": 0,
+        "est_ratio": 1.086,
+        "input_tokens_total": 38194,
+        "cached_input_tokens_total": 19584,
+        "output_tokens_total": 805,
+        "reasoning_tokens_total": 0,
+        "route_calls": 10,
+        "route_cloud_calls": 8,
+        "route_local_calls": 2,
+        "route_latency_s": 11.55,
+        "route_cost_cny": 0.044444,
+        "elapsed_s": 19.4
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n...                                                                      [100%]\n3 passed in 0.12s"
+          }
+        ],
+        "changed_files": [
+          "cleanup.py",
+          "tmpl41ky6tc/c.txt"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "config_and_code",
+      "difficulty": "medium",
+      "category": "multifile",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "已完成：config.json 新增 \"timeout\": 10；client.py 的 load_config 读取 timeout（缺省 5）；build_request 返回字典包含 timeout 字段。已用 python 直接验证：config.json 得到 timeout=10，缺省配置得到 timeout=5，build_request 输出含 timeout。工作区无测试文件（pytest 退出码 5，no tests ran），故以脚本验证代替。",
+      "answer": "任务已完成。具体修改如下：\n\n1. 在 `config.json` 中新增了 `\"timeout\": 10`。\n2. 修改了 `client.py` 中的 `load_config(path)` 函数，使其读取 `timeout`，如果配置文件中没有 `timeout`，则默认值为 5。\n3. 修改了 `client.py` 中的 `build_request(config, path)` 函数，使其返回的字典中包含 `timeout` 字段，取自配置。\n\n已通过 Python 脚本验证，`config.json` 得到 `timeout=10`，缺省配置得到 `timeout=5`，`build_request` 输出包含 `timeout`。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\config_and_code_8erv7oqi",
+      "metrics": {
+        "steps": 9,
+        "tool_calls_total": 13,
+        "tool_calls": {
+          "list_dir": 1,
+          "read_file": 6,
+          "str_replace": 2,
+          "write_file": 1,
+          "run_shell": 2,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 6166,
+        "max_est_prompt_tokens": 5669,
+        "context_trims": 0,
+        "est_ratio": 1.088,
+        "input_tokens_total": 46689,
+        "cached_input_tokens_total": 18176,
+        "output_tokens_total": 1068,
+        "reasoning_tokens_total": 0,
+        "route_calls": 12,
+        "route_cloud_calls": 10,
+        "route_local_calls": 2,
+        "route_latency_s": 15.37,
+        "route_cost_cny": 0.067351,
+        "elapsed_s": 23.4
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n....                                                                     [100%]\n4 passed in 0.04s"
+          }
+        ],
+        "changed_files": [
+          "client.py",
+          "config.json",
+          "tmpbxnz1dg6/c.json"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "edge_case_empty",
+      "difficulty": "easy",
+      "category": "robustness",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Code modifications for handling None and empty lists in mean and summarize functions have been successfully applied to stats.py.",
+      "answer": "已经按照要求修改了 `stats.py` 文件中的 `mean` 和 `summarize` 函数，以处理空列表或 `None` 的情况。具体修改如下：\n\n1. 列表中的 `None` 元素一律忽略；\n2. `mean(values)`：当 `values` 为 `None`、空列表或全是 `None` 时返回 `None`，否则返回平均值；\n3. `summarize(values)`：返回 `{'count', 'mean', 'max', 'min'}`，其中 `count` 是有效元素个数；如果没有有效元素，则返回 `{'count': 0, 'mean': None, 'max': None, 'min': None}`。\n\n修改后的代码已经保存到 `stats.py` 文件中。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\edge_case_empty_g51mf_at",
+      "metrics": {
+        "steps": 4,
+        "tool_calls_total": 4,
+        "tool_calls": {
+          "read_file": 1,
+          "str_replace": 1,
+          "run_shell": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 1,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 4895,
+        "max_est_prompt_tokens": 4859,
+        "context_trims": 0,
+        "est_ratio": 1.104,
+        "input_tokens_total": 18540,
+        "cached_input_tokens_total": 0,
+        "output_tokens_total": 638,
+        "reasoning_tokens_total": 0,
+        "route_calls": 8,
+        "route_cloud_calls": 0,
+        "route_local_calls": 8,
+        "route_latency_s": 48.9,
+        "route_cost_cny": 0.0,
+        "elapsed_s": 56.4
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n.........                                                                [100%]\n9 passed in 0.02s"
+          }
+        ],
+        "changed_files": [
+          "stats.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "low",
+      "escalated": false
+    },
+    {
+      "task_id": "feature_across_modules",
+      "difficulty": "hard",
+      "category": "multifile",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "折扣码功能已实现并验证：models.Order 增加 discount_code（默认 None）；service.py 增加 DISCOUNTS 表并在 order_total 中按比例打折、round(x,2)、未知折扣码抛 ValueError；README.md 补充了用法说明。pytest 无测试文件（exit 5），改用内联断言脚本验证全部行为通过。",
+      "answer": "折扣码功能已实现并验证：\n\n1. `models.py` 的 `Order` 增加了可选字段 `discount_code`（默认 `None`）。\n2. `service.py` 增加了折扣表 `DISCOUNTS = {'SAVE10': 0.10, 'HALF': 0.50}`，并在 `order_total(order)` 中按折扣比例打折，结果保留两位小数（`round(x, 2)`）。没有折扣码时与原来一致；折扣码不在表里时抛出 `ValueError`。\n3. 在 `README.md` 里补充了折扣码 `discount_code` 的用法说明。\n\n已通过内联断言脚本验证全部行为通过。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\feature_across_modules_srr0cka0",
+      "metrics": {
+        "steps": 16,
+        "tool_calls_total": 21,
+        "tool_calls": {
+          "read_file": 9,
+          "str_replace": 3,
+          "run_shell": 7,
+          "list_dir": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 7435,
+        "max_est_prompt_tokens": 6517,
+        "context_trims": 0,
+        "est_ratio": 1.141,
+        "input_tokens_total": 97476,
+        "cached_input_tokens_total": 34560,
+        "output_tokens_total": 2404,
+        "reasoning_tokens_total": 0,
+        "route_calls": 21,
+        "route_cloud_calls": 19,
+        "route_local_calls": 2,
+        "route_latency_s": 25.59,
+        "route_cost_cny": 0.152967,
+        "elapsed_s": 34.8
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "file_contains",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n......                                                                   [100%]\n6 passed in 0.01s"
+          }
+        ],
+        "changed_files": [
+          "README.md",
+          "models.py",
+          "service.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "high",
+      "escalated": false
+    },
+    {
+      "task_id": "fix_import_error",
+      "difficulty": "medium",
+      "category": "bugfix",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Fixed the circular import in the shop package by removing the runtime `from shop.cart import Cart` import in shop/pricing.py and using a string annotation `\"Cart\"` in cart_total. Verified `import shop` succeeds, shop.Cart/shop.price_of/shop.cart_total all work, and Cart().add('apple', 2).total() returns 6 (multi-item returns 11). pytest reports no tests collected (exit 5) because the workspace has no test files.",
+      "answer": "已经修复了 `shop` 包中的循环导入问题。具体操作如下：\n\n1. 移除了 `shop/pricing.py` 文件中运行时的 `from shop.cart import Cart` 导入语句。\n2. 在 `cart_total` 函数中使用字符串注解 `\"Cart\"`。\n\n验证结果如下：\n- `import shop` 成功。\n- `shop.Cart`、`shop.price_of` 和 `shop.cart_total` 都可以正常使用。\n- `Cart().add('apple', 2).total()` 返回 6。\n- 多项商品如 `Cart().add('apple', 2).add('milk', 1).total()` 返回 11。\n\n运行 `pytest` 没有收集到任何测试用例，因为当前工作区没有测试文件。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\fix_import_error_bb3gac4e",
+      "metrics": {
+        "steps": 8,
+        "tool_calls_total": 17,
+        "tool_calls": {
+          "list_dir": 2,
+          "run_shell": 7,
+          "read_file": 5,
+          "str_replace": 2,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 6369,
+        "max_est_prompt_tokens": 5846,
+        "context_trims": 0,
+        "est_ratio": 1.1,
+        "input_tokens_total": 45041,
+        "cached_input_tokens_total": 18048,
+        "output_tokens_total": 1481,
+        "reasoning_tokens_total": 0,
+        "route_calls": 11,
+        "route_cloud_calls": 9,
+        "route_local_calls": 2,
+        "route_latency_s": 20.76,
+        "route_cost_cny": 0.067656,
+        "elapsed_s": 29.0
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n...                                                                      [100%]\n3 passed in 0.05s"
+          }
+        ],
+        "changed_files": [
+          "shop/pricing.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "implement_stub_class",
+      "difficulty": "medium",
+      "category": "implement",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Implemented all LRUCache methods in lru.py (OrderedDict-based, capacity validation, get/put/len/contains) without changing signatures; verified with a manual smoke test (pytest found no test files in the workspace).",
+      "answer": "已经按照 `lru.py` 文件中的 docstring 实现了 `LRUCache` 类的所有方法，没有修改方法签名。实现包括使用 `OrderedDict`、容量验证、`get`、`put`、`__len__` 和 `__contains__` 方法。通过手动测试验证了实现的正确性，`pytest` 没有找到测试文件，但手动测试通过。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\implement_stub_class_xokhjpgl",
+      "metrics": {
+        "steps": 6,
+        "tool_calls_total": 6,
+        "tool_calls": {
+          "read_file": 1,
+          "write_file": 1,
+          "run_shell": 2,
+          "list_dir": 1,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 5457,
+        "max_est_prompt_tokens": 5187,
+        "context_trims": 0,
+        "est_ratio": 1.052,
+        "input_tokens_total": 29009,
+        "cached_input_tokens_total": 13056,
+        "output_tokens_total": 749,
+        "reasoning_tokens_total": 0,
+        "route_calls": 9,
+        "route_cloud_calls": 7,
+        "route_local_calls": 2,
+        "route_latency_s": 10.05,
+        "route_cost_cny": 0.039389,
+        "elapsed_s": 17.4
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n.......                                                                  [100%]\n7 passed in 0.02s"
+          }
+        ],
+        "changed_files": [
+          "lru.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "locate_and_explain",
+      "difficulty": "easy",
+      "category": "qa",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "常量 `RETRY_LIMIT` 定义在文件 `core/constants.py` 中，其值为 37。\n\n以下文件在代码中使用了 `RETRY_LIMIT`：\n- `jobs/worker.py`\n- `net/fetcher.py`\n\n这些文件中包含了对 `RETRY_LIMIT` 的引用。",
+      "answer": "常量 `RETRY_LIMIT` 定义在文件 `core/constants.py` 中，其值为 37。\n\n以下文件在代码中使用了 `RETRY_LIMIT`：\n- `jobs/worker.py`\n- `net/fetcher.py`",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\locate_and_explain_cbpj0bdd",
+      "metrics": {
+        "steps": 2,
+        "tool_calls_total": 1,
+        "tool_calls": {
+          "grep": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 4068,
+        "max_est_prompt_tokens": 4193,
+        "context_trims": 0,
+        "est_ratio": 0.97,
+        "input_tokens_total": 7893,
+        "cached_input_tokens_total": 0,
+        "output_tokens_total": 94,
+        "reasoning_tokens_total": 0,
+        "route_calls": 4,
+        "route_cloud_calls": 0,
+        "route_local_calls": 4,
+        "route_latency_s": 10.92,
+        "route_cost_cny": 0.0,
+        "elapsed_s": 17.0
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "forbidden_changes",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "answer_keywords",
+            "passed": true,
+            "detail": "ok"
+          }
+        ],
+        "changed_files": []
+      },
+      "failure_category": "",
+      "route_tier": "low",
+      "escalated": false
+    },
+    {
+      "task_id": "rename_across_files",
+      "difficulty": "medium",
+      "category": "refactor",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "Renamed users.get_usr to get_user in users.py, updated call sites in service.py and report.py, and updated README.md; verified no get_usr references remain and behavior is unchanged.",
+      "answer": "已经将 `users.py` 中的函数 `get_usr` 重命名为 `get_user`，并同步更新了项目中所有调用点（`service.py`、`report.py`）以及 `README.md` 中的说明。确认没有保留旧名字 `get_usr`，并且行为保持不变。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\rename_across_files_rl08e33b",
+      "metrics": {
+        "steps": 8,
+        "tool_calls_total": 18,
+        "tool_calls": {
+          "grep": 3,
+          "list_dir": 1,
+          "read_file": 5,
+          "str_replace": 5,
+          "run_shell": 3,
+          "terminate": 1
+        },
+        "tool_errors": 0,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 6091,
+        "max_est_prompt_tokens": 5510,
+        "context_trims": 0,
+        "est_ratio": 1.114,
+        "input_tokens_total": 42500,
+        "cached_input_tokens_total": 17280,
+        "output_tokens_total": 1260,
+        "reasoning_tokens_total": 0,
+        "route_calls": 11,
+        "route_cloud_calls": 9,
+        "route_local_calls": 2,
+        "route_latency_s": 14.18,
+        "route_cost_cny": 0.062469,
+        "elapsed_s": 22.5
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "forbidden_patterns",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "hidden_tests",
+            "passed": true,
+            "detail": "rc=0\n.....                                                                    [100%]\n5 passed in 0.07s"
+          }
+        ],
+        "changed_files": [
+          "README.md",
+          "report.py",
+          "service.py",
+          "users.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "mid",
+      "escalated": false
+    },
+    {
+      "task_id": "write_tests_for_existing",
+      "difficulty": "hard",
+      "category": "testing",
+      "attempt": 1,
+      "mode": "live",
+      "passed": true,
+      "status": "completed",
+      "end_reason": "新建 tests/test_intervals.py，覆盖重叠合并、首尾相接、无序输入、空列表、完全包含等场景，13 个用例在当前实现上全部通过，未修改 intervals.py。",
+      "answer": "已经新建了 `tests/test_intervals.py`，覆盖了重叠合并、首尾相接、无序输入、空列表、完全包含等场景，共13个用例。所有测试用例在当前实现上全部通过，且未修改 `intervals.py`。",
+      "error": "",
+      "workdir": "C:\\Users\\hhcm\\Desktop\\123\\开发\\yu-manus-langgraph\\artifacts\\eval_eng_runs\\write_tests_for_existing_kv4954f6",
+      "metrics": {
+        "steps": 5,
+        "tool_calls_total": 7,
+        "tool_calls": {
+          "read_file": 2,
+          "list_dir": 2,
+          "write_file": 1,
+          "run_shell": 1,
+          "terminate": 1
+        },
+        "tool_errors": 1,
+        "leaked_tool_calls": 0,
+        "truncated_outputs": 0,
+        "fallback_parsed": 0,
+        "fallback_retries": 0,
+        "syntax_rejected": 0,
+        "defs_rejected": 0,
+        "edit_gate_blocks": 0,
+        "completion_judge_blocks": 0,
+        "max_prompt_tokens": 5385,
+        "max_est_prompt_tokens": 4980,
+        "context_trims": 0,
+        "est_ratio": 1.081,
+        "input_tokens_total": 24132,
+        "cached_input_tokens_total": 11392,
+        "output_tokens_total": 892,
+        "reasoning_tokens_total": 0,
+        "route_calls": 8,
+        "route_cloud_calls": 6,
+        "route_local_calls": 2,
+        "route_latency_s": 9.93,
+        "route_cost_cny": 0.034098,
+        "elapsed_s": 16.8
+      },
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "forbidden_changes",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "required_files",
+            "passed": true,
+            "detail": "ok"
+          },
+          {
+            "name": "agent_tests",
+            "passed": true,
+            "detail": "rc=0\n.............                                                            [100%]\n13 passed in 0.05s"
+          },
+          {
+            "name": "mutants",
+            "passed": true,
+            "detail": "killed=['m1_no_sort', 'm2_touching', 'm3_nested'] survived=[] need>=3"
+          }
+        ],
+        "changed_files": [
+          "tests/test_intervals.py"
+        ]
+      },
+      "failure_category": "",
+      "route_tier": "high",
+      "escalated": false
+    }
+  ],
+  "compare": {
+    "prev_file": "20261220_165954_550618_live_route.json",
+    "common_tasks": 12,
+    "task_pass_rate_delta": 0.0,
+    "run_pass_rate_delta": 0.0,
+    "avg_steps_delta": -3.0,
+    "regressed": [],
+    "fixed": []
+  }
+}

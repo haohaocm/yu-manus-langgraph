@@ -225,8 +225,8 @@ def iter_scoped_files(
         for path in root.rglob(pattern):
             if not path.is_file():
                 continue
-            # 路径任一层落在黑名单（如 .venv）则跳过
-            if path_has_ignored_dir(path, ignore):
+            # 相对 scan_root 的任一层落在黑名单（如 .venv）则跳过；根之外的上级目录名不参与
+            if path_has_ignored_dir(path.relative_to(root), ignore):
                 continue
             # 单文件过大：跳过，不算向量
             if not is_file_within_size_limit(path, s):

@@ -23,6 +23,8 @@ NODE_TIERS: dict[str, str] = {
     "persist_run": "low",
     "explore": "low",
     "long_mem_rules": "low",
+    "completion_judge": "low",
+    "task_clf": "low",
 }
 
 # 外部难度写法 → 档位（评测题 easy/medium/hard、中文高中低、档位本身）

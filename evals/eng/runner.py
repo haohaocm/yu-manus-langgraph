@@ -143,6 +143,7 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     ``syntax_rejected`` / ``defs_rejected``：写入守卫因语法错误 / 覆盖删定义而拒写的次数；
     ``edit_gate_blocks``：VERIFY-GATE 因缺写入或缺测试而挡回收尾的次数
     （数消息中 ``[verify_task_failed]`` 且含 ``edit gate:`` 的 AI 回喂）；
+    ``completion_judge_blocks``：STEP-STOP AI 完成裁判挡回收尾的次数（含 ``completion judge:``）；
     CTX-8K：``max_prompt_tokens`` 为 vLLM 返回的单次最大真实输入 token，
     ``max_est_prompt_tokens`` 为同口径本地估算最大值，``context_trims`` 为发生裁剪的步数，
     ``est_ratio`` 为各步「真实 / 估算」的最大比值（>1 说明估算偏小，需调小 chars_per_token）；
@@ -159,6 +160,7 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     syntax_rejected = 0
     defs_rejected = 0
     edit_gate_blocks = 0
+    completion_judge_blocks = 0
     max_prompt = 0
     max_est = 0
     trims = 0
@@ -194,6 +196,8 @@ def extract_metrics(messages: list) -> dict[str, Any]:
                 truncated += 1
             if text.lstrip().startswith("[verify_task_failed]") and "edit gate:" in text:
                 edit_gate_blocks += 1
+            if text.lstrip().startswith("[verify_task_failed]") and "completion judge:" in text:
+                completion_judge_blocks += 1
         elif isinstance(m, ToolMessage):
             text = m.content if isinstance(m.content, str) else str(m.content)
             if text.lstrip().lower().startswith("error"):
@@ -213,6 +217,7 @@ def extract_metrics(messages: list) -> dict[str, Any]:
         "syntax_rejected": syntax_rejected,
         "defs_rejected": defs_rejected,
         "edit_gate_blocks": edit_gate_blocks,
+        "completion_judge_blocks": completion_judge_blocks,
         "max_prompt_tokens": max_prompt,
         "max_est_prompt_tokens": max_est,
         "context_trims": trims,

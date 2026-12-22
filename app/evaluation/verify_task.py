@@ -23,6 +23,22 @@ _TEST_HINT = re.compile(
     re.IGNORECASE,
 )
 _TEST_CMD_HINT = re.compile(r"pytest|unittest|npm\s+test|cargo\s+test", re.IGNORECASE)
+# pytest 退出码 5 = no tests collected（没有可跑的测试），不是测试失败
+_PYTEST_NO_TESTS_EXIT = 5
+# 无测试文件仓库里，只有「真正执行了代码」的命令才算手动验证（cat / ls 不算）；
+# 只看命令开头或 && ; | 之后的可执行程序名，避免 cat lru.py 里的 .py 误命中
+_COMMAND_FIELD = re.compile(r"command=(['\"])(.*)", re.IGNORECASE)
+_RUN_CODE_HINT = re.compile(
+    r"(?:^|[;&|]\s*)(?:python[\d.]*|py|pytest|node|npm|go|cargo|java|mvn|gradle)\b",
+    re.IGNORECASE,
+)
+
+
+def _shell_runs_code(head: str) -> bool:
+    """run_shell 结果首行里的 command 是否在执行代码（python / node / go run 等）。"""
+    m = _COMMAND_FIELD.search(head or "")
+    command = (m.group(2) if m else head or "").strip()
+    return bool(_RUN_CODE_HINT.search(command))
 
 
 @dataclass(frozen=True)
@@ -184,6 +200,46 @@ def _tail_lines(text: str, count: int = 15) -> str:
     return "\n".join(lines[-count:])
 
 
+def _verify_without_test_files(
+    messages: Sequence[Any],
+    last_write: int,
+    *,
+    tool_name: Any,
+    tool_text: Any,
+    checks: list[str],
+) -> VerifyTaskResult:
+    """
+    工作区没有测试文件、但题面提到测试时的收尾判定（调用方已确认 pytest 未报真实失败）。
+
+    ``pytest`` 的 ``exit_code=5``（未收集到测试）不算失败；最后一次写入之后只要有一次
+    执行代码的 ``run_shell``（python -c / 跑脚本等）``exit_code=0`` 即视为已手动验证。
+    都没有时拦下，并提示用一次手动执行来验证，而不是反复跑 pytest。
+    """
+    for idx in range(last_write + 1, len(messages)):
+        msg = messages[idx]
+        if not isinstance(msg, ToolMessage) or tool_name(msg) != "run_shell":
+            continue
+        text = tool_text(msg)
+        head = text.strip().splitlines()[0] if text.strip() else ""
+        if _parse_exit_code(text) == 0 and _shell_runs_code(head):
+            checks.append("tests:no test files; manual run ok after last write")
+            return VerifyTaskResult(
+                True,
+                "edit gate passed: workspace has no test files; "
+                "code ran successfully after the last write",
+                checks=tuple(checks),
+            )
+    checks.append("tests:no test files; no successful run after last write")
+    return VerifyTaskResult(
+        False,
+        "edit gate: this workspace has no test files (pytest exit_code=5 means "
+        "'no tests collected', not a failure, so do not keep rerunning pytest). "
+        "Verify the change once with run_shell, e.g. `python -c \"import ...; assert ...\"`, "
+        "and call terminate after it exits 0",
+        checks=tuple(checks),
+    )
+
+
 def verify_edit_evidence(
     turn_messages: Sequence[Any],
     workspace_root: Path | None = None,
@@ -197,6 +253,8 @@ def verify_edit_evidence(
     1. 必须至少有一次 ``write_file`` / ``str_replace`` 成功（ToolMessage 以 ``ok`` 开头）；
     2. 工作区有测试文件或题面提到测试时，最后一次成功写入之后必须有测试命令
        ``exit_code=0`` 的结果。失败时附最后一次测试输出的末尾 15 行。
+    3. 例外：工作区没有测试文件，且 pytest 只返回 ``exit_code=5``（未收集到测试）或没跑，
+       则改认最后写入后一次执行代码的 ``run_shell`` ``exit_code=0``（手动验证）。
     """
     messages = list(turn_messages or [])
     id_to_name = _resolved_tool_names(messages)
@@ -224,7 +282,8 @@ def verify_edit_evidence(
         )
 
     checks = [f"edit_write:ok count={len(write_indices)}"]
-    needs_tests = _workspace_has_tests(workspace_root) or bool(_TEST_HINT.search(task_text or ""))
+    has_test_files = _workspace_has_tests(workspace_root)
+    needs_tests = has_test_files or bool(_TEST_HINT.search(task_text or ""))
     if not needs_tests:
         checks.append("tests:not required")
         return VerifyTaskResult(
@@ -249,6 +308,12 @@ def verify_edit_evidence(
             True,
             "edit gate passed: write and post-write test evidence in current turn",
             checks=tuple(checks),
+        )
+    # 无测试文件 + pytest 只说「没收集到测试」(exit 5) 或压根没跑：改看手动执行证据
+    no_tests_collected = not attempts or attempts[-1][2] == _PYTEST_NO_TESTS_EXIT
+    if not has_test_files and no_tests_collected:
+        return _verify_without_test_files(
+            messages, last_write, tool_name=tool_name, tool_text=tool_text, checks=checks
         )
     if attempts:
         tail = _tail_lines(attempts[-1][1])

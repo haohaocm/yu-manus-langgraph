@@ -62,6 +62,10 @@ class ManusState(TypedDict):
     last_task_verify: NotRequired[dict]
     # 改代码类收尾证据门禁本轮已拦截次数（达到上限后放行并标注未通过自检）
     edit_gate_blocks: NotRequired[int]
+    # STEP-STOP T1：AI 完成裁判本轮已挡回收尾的次数
+    completion_judge_blocks: NotRequired[int]
+    # ROUTE-SSE：本轮多模型路由的任务档位（low/mid/high）；空串表示未开路由（单一模型）
+    route_tier: NotRequired[str]
     # SUBAGENT-EXP：最近一次 explore_codebase 报告（摘要/路径等）
     explore_last_report: NotRequired[dict]
     # QUERY-REWRITE：整理后的有效任务文本与元数据（供 plan_clf/plan）

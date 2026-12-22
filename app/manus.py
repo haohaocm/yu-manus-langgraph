@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -461,6 +461,75 @@ def _route_result_fields(route: RouteContext | None) -> dict[str, Any]:
     }
 
 
+def _iter_with_route(route: RouteContext | None, iterable: Iterable[Any]) -> Iterator[Any]:
+    """
+    ROUTE-SSE：逐步推进 ``iterable``，每次取下一项时临时设置路由上下文、取完即还原。
+
+    流式生成器每次 ``next`` 可能跑在不同线程 / 上下文（如 Starlette 线程池），
+    不能用一个 ``with use_route`` 包住整个生成器，否则上下文丢失或还原时报错。
+    """
+    it = iter(iterable)
+    while True:
+        with use_route(route):
+            try:
+                item = next(it)
+            except StopIteration:
+                return
+        yield item
+
+
+def _route_start_fields(route: RouteContext | None) -> dict[str, Any]:
+    """SSE ``start`` 事件附带的路由判定字段（未开路由时为空值）。"""
+    if route is None:
+        return {"route_tier": "", "route_source": "", "route_reason": []}
+    return {
+        "route_tier": route.task_tier,
+        "route_source": route.route_source,
+        "route_reason": list(route.route_reason),
+    }
+
+
+def _saved_route_tier(checkpointer: Any, thread_id: str) -> str:
+    """ROUTE-SSE T1：从 checkpoint 读出首跑记下的 ``route_tier``；读不到（无快照 / 单一模式）返回空串。"""
+    try:
+        tup = checkpointer.get_tuple({"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}})
+    except Exception:  # noqa: BLE001 — 读不到快照就按单一模式续跑
+        return ""
+    if tup is None:
+        return ""
+    values = (tup.checkpoint or {}).get("channel_values") or {}
+    return str(values.get("route_tier") or "").strip()
+
+
+def _resolve_resume_route(
+    settings: Any,
+    model: BaseChatModel | None,
+    difficulty: str | None,
+    saved_tier: str,
+    route_invoker: TierInvoker | None,
+) -> RouteContext | None:
+    """
+    ROUTE-SSE T1：决定 HITL 续跑用单一模型还是沿用路由。
+
+    - 显式传了 ``model``：单一模型（同首跑规则）；
+    - 显式传了 ``difficulty``：以传入档位为准（``source="explicit"``，写错抛 ``ValueError``）；
+    - 否则 checkpoint 里有首跑档位：沿用该档位（``source="checkpoint"``）；
+    - 都没有：首跑本来就是单一模式，续跑也用单一模型（不重新判难度，续跑拿不到题目原文）。
+    """
+    if model is not None:
+        return None
+    if difficulty:
+        return _resolve_route(settings, None, difficulty, route_invoker)
+    if not saved_tier:
+        return None
+    return RouteContext(
+        invoker=route_invoker or TierInvoker(settings),
+        task_tier=parse_difficulty(saved_tier),
+        route_reason=(f"沿用首跑档位:{saved_tier}",),
+        route_source="checkpoint",
+    )
+
+
 def run_manus(
     user_prompt: str,
     *,
@@ -714,19 +783,28 @@ def iter_manus_events(
     thread_id: str | None = None,
     use_checkpoint: bool | None = None,
     checkpoint_path: str | None = None,
+    difficulty: str | None = None,
+    route_invoker: TierInvoker | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     CA-5 + SSE-TOK：按图节点产出事件，并转发 summarize 正文 token。
 
     事件类型：
-      - start：开跑（含 thread_id/task_id）
+      - start：开跑（含 thread_id/task_id；ROUTE-SSE 附 route_tier/route_source/route_reason）
       - node：某节点刚跑完的摘要
       - token：summarize 正文增量（``delta``）
-      - done：最终答复与状态
+      - done：最终答复与状态（ROUTE-SSE 附 route_tier/call_records/call_stats）
       - error：异常
+
+    ROUTE-SSE：与 ``run_manus`` 共用 ``_resolve_route`` 决定单一模型 / 多模型路由；
+    ``difficulty`` 显式指定档位，``route_invoker`` 供单测注入假模型工厂。
     """
     settings = get_settings()
-    llm = model or build_chat_model(settings)
+    route = _resolve_route(settings, model, difficulty, route_invoker, user_prompt=user_prompt)
+    if route is not None:
+        llm = route.model_for("long_mem_rules")
+    else:
+        llm = model or build_chat_model(settings)
     tool_list = tools if tools is not None else load_agent_tools(settings)
 
     # HITL 依赖 checkpointer；开启 HITL 时强制落库，否则 interrupt 无法 resume
@@ -739,7 +817,9 @@ def iter_manus_events(
         checkpointer = get_sqlite_checkpointer(settings, path=db_path)
 
     raw_tid = normalize_client_thread_id(thread_id)
-    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
+    graph = build_manus_graph(
+        None if route is not None else llm, tool_list, checkpointer=checkpointer, route=route
+    )
     if raw_tid:
         resumed = bool(checkpointer and thread_has_state(graph, raw_tid))
         ingress = prepare_ingress(
@@ -761,7 +841,9 @@ def iter_manus_events(
     tid = ingress.thread_id
     rid = ingress.run_id
     steps = ingress.max_steps
-    graph_input = ingress.invoke_input
+    graph_input = dict(ingress.invoke_input)
+    if route is not None:
+        graph_input["route_tier"] = route.task_tier
 
     task_store = get_task_store(settings, path=db_path)
     task_store.mark_running(tid, thread_id=tid, title=ingress.message)
@@ -781,14 +863,16 @@ def iter_manus_events(
         "resumed": resumed,
         "message_preview": _preview_text(ingress.message, limit=120),
         "run_id": rid,
+        **_route_start_fields(route),
     }
 
     # LONG-MEM V2/M1：流式路径规则快路径 + 可观测事件
-    rules_outcome = get_long_memory().maybe_remember_rules(
-        ingress.message,
-        llm,
-        settings=settings,
-    )
+    with use_route(route):
+        rules_outcome = get_long_memory().maybe_remember_rules(
+            ingress.message,
+            llm,
+            settings=settings,
+        )
     if rules_outcome.triggered:
         yield _long_mem_rules_event(
             rules_outcome, thread_id=tid, run_id=rid
@@ -820,6 +904,7 @@ def iter_manus_events(
             "run_id": rid,
             "long_mem_rules_written": bool(rules_outcome.written),
             "long_mem_rules_reason": rules_outcome.reason,
+            **_route_result_fields(route),
         }
         return
 
@@ -831,8 +916,9 @@ def iter_manus_events(
             config=config,
             stream_mode=["updates", "custom"],
         )
-        for ev in _consume_graph_stream(
-            stream_iter, tid=tid, last_values=last_values, run_id=rid
+        for ev in _iter_with_route(
+            route,
+            _consume_graph_stream(stream_iter, tid=tid, last_values=last_values, run_id=rid),
         ):
             if ev.get("type") == "hitl_required":
                 hitl_pending = True
@@ -916,6 +1002,7 @@ def iter_manus_events(
         "long_mem_rules_reason": (
             rules_outcome.reason if rules_outcome.triggered else ""
         ),
+        **_route_result_fields(route),
     }
 
 
@@ -928,21 +1015,30 @@ def iter_manus_hitl_resume(
     tools: list | None = None,
     persist_event_log: bool = True,
     checkpoint_path: str | None = None,
+    difficulty: str | None = None,
+    route_invoker: TierInvoker | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     CA-6：人对 hitl_required 做出 approve/reject 后，用 Command(resume=…) 继续跑图。
 
     可能再次 yield hitl_required（一次多个写工具逐个批），或最终 done。
+
+    ROUTE-SSE T1：续跑前从 checkpoint 读回首跑档位，有则按同一档位重建路由继续跑
+    （``difficulty`` 显式传入时以其为准）；``hitl_resumed`` / ``done`` 附路由字段。
+    调用统计只含本次续跑的调用。
     """
     settings = get_settings()
-    llm = model or build_chat_model(settings)
     tool_list = tools if tools is not None else load_agent_tools(settings)
     db_path = checkpoint_path or str(resolve_checkpoint_path(settings))
     checkpointer = get_sqlite_checkpointer(settings, path=db_path)
+    route = _resolve_resume_route(
+        settings, model, difficulty, _saved_route_tier(checkpointer, thread_id), route_invoker
+    )
+    llm = None if route is not None else (model or build_chat_model(settings))
     task_store = get_task_store(settings, path=db_path)
     task_store.mark_running(thread_id, thread_id=thread_id, title="(hitl resume)")
 
-    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer)
+    graph = build_manus_graph(llm, tool_list, checkpointer=checkpointer, route=route)
     # 先读 checkpoint 里本轮 run_id，HITL 必须复用（禁止新发号导致消息打标与晋升不一致）
     existing_run_id = ""
     try:
@@ -960,10 +1056,10 @@ def iter_manus_hitl_resume(
     )
     try:
         # 同一次任务继续：保留 run_id；仅允许再次落盘
-        graph.update_state(
-            config,
-            {"run_id": hitl_run_id, "persist_run_done": False},
-        )
+        resume_patch: dict[str, Any] = {"run_id": hitl_run_id, "persist_run_done": False}
+        if route is not None:
+            resume_patch["route_tier"] = route.task_tier
+        graph.update_state(config, resume_patch)
     except Exception:  # noqa: BLE001 — 无 checkpoint 时忽略
         pass
 
@@ -974,6 +1070,7 @@ def iter_manus_hitl_resume(
         "decision": decision,
         "note": note,
         "run_id": hitl_run_id,
+        **_route_start_fields(route),
     }
 
     last_values: dict[str, Any] = {}
@@ -983,11 +1080,14 @@ def iter_manus_hitl_resume(
             config=config,
             stream_mode=["updates", "custom"],
         )
-        for ev in _consume_graph_stream(
-            stream_iter,
-            tid=thread_id,
-            last_values=last_values,
-            run_id=hitl_run_id,
+        for ev in _iter_with_route(
+            route,
+            _consume_graph_stream(
+                stream_iter,
+                tid=thread_id,
+                last_values=last_values,
+                run_id=hitl_run_id,
+            ),
         ):
             if ev.get("type") == "hitl_required":
                 task_store.mark_finished(thread_id, status="waiting_hitl")
@@ -1082,6 +1182,7 @@ def iter_manus_hitl_resume(
         "final_answer": final,
         "plan": list(last_values.get("plan") or []),
         "run_id": hitl_run_id,
+        **_route_result_fields(route),
     }
 
 

@@ -18,6 +18,8 @@ def _disable_checkpoint_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path_fac
     monkeypatch.setenv("CHECKPOINT_ENABLED", "false")
     monkeypatch.setenv("HITL_ENABLED", "false")
     monkeypatch.setenv("QUERY_REWRITE_ENABLED", "false")
+    # 产品默认 TASK_CLF_MODE=hybrid（低置信会调模型）；单测默认仅规则，混合分类单测自行改回
+    monkeypatch.setenv("TASK_CLF_MODE", "rules")
     task_db = tmp_path_factory.mktemp("tasks") / "test_tasks.sqlite"
     monkeypatch.setenv("CHECKPOINT_SQLITE_PATH", str(task_db))
     get_settings.cache_clear()

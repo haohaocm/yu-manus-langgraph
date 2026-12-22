@@ -11,7 +11,7 @@ from typing import Any
 
 from pathlib import Path
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ from app.manus import (
     read_thread_state,
     run_manus,
 )
+from app.routing.tiers import parse_difficulty
 from app.runtime.cancel_registry import active_run_id, is_cancelled, request_cancel
 from app.search.compare_demo import compare_bge_search
 from app.search.embed import EmbeddingError, get_embedder
@@ -51,6 +52,8 @@ class AgentRunRequest(BaseModel):
         description="LangGraph checkpoint thread；空则新建；与 session_id 二选一即可",
     )
     max_steps: int | None = Field(default=None, ge=1, le=50)
+    # ROUTE-SSE T1：可选任务难度（low/mid/high 或 easy/medium/hard）；空则由程序自动判档
+    difficulty: str | None = None
 
 
 class AgentRunResponse(BaseModel):
@@ -80,6 +83,22 @@ class EmbedCompareRequest(BaseModel):
 
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _checked_difficulty(value: str | None) -> str | None:
+    """
+    ROUTE-SSE T1：入口校验可选难度参数。
+
+    空值返回 ``None``（交给程序自动判档）；写错直接抛 400，避免跑到一半才报错。
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parse_difficulty(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return text
 
 
 def _read_static(*parts: str) -> str:
@@ -116,12 +135,15 @@ def agent_stream(
     message: str = Query(..., min_length=1),
     max_steps: int | None = Query(default=8, ge=1, le=50),
     thread_id: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None, description="可选任务难度 low/mid/high；空则自动判档"),
 ):
     """
     CA-5 + SSE-TOK + HITL：节点事件 / summarize token；遇审批则 ``hitl_required``。
 
     浏览器可用 EventSource 订阅；每条 ``data:`` 为一行 JSON。
+    ROUTE-SSE T1：可选 ``difficulty`` 透传为显式档位，写错返回 400。
     """
+    tier = _checked_difficulty(difficulty)
 
     def event_gen():
         try:
@@ -130,6 +152,7 @@ def agent_stream(
                 max_steps=max_steps,
                 thread_id=thread_id,
                 persist_event_log=True,
+                difficulty=tier,
             ):
                 payload = json.dumps(ev, ensure_ascii=False)
                 yield f"data: {payload}\n\n"
@@ -153,12 +176,15 @@ def agent_hitl_resume(
     thread_id: str = Query(..., min_length=1),
     decision: str = Query(..., pattern="^(approve|reject)$"),
     note: str = Query(default=""),
+    difficulty: str | None = Query(default=None, description="可选；空则沿用首跑档位"),
 ):
     """
     CA-6：人对 ``hitl_required`` 点批准/拒绝后，用 SSE 继续推送后续事件。
 
     EventSource 只能 GET，故用 query 传 decision，而不是 POST body。
+    ROUTE-SSE T1：不传 ``difficulty`` 时沿用首跑档位；传了以其为准，写错返回 400。
     """
+    tier = _checked_difficulty(difficulty)
 
     def event_gen():
         try:
@@ -167,6 +193,7 @@ def agent_hitl_resume(
                 decision=decision,
                 note=note or "",
                 persist_event_log=True,
+                difficulty=tier,
             ):
                 payload = json.dumps(ev, ensure_ascii=False)
                 yield f"data: {payload}\n\n"
@@ -371,14 +398,17 @@ def embed_ping() -> dict[str, Any]:
 def agent_run_get_help(
     message: str | None = Query(default=None, description="若提供则直接以 GET 试跑（仅便于浏览器调试）"),
     max_steps: int | None = Query(default=None, ge=1, le=50),
+    difficulty: str | None = Query(default=None, description="可选任务难度 low/mid/high；空则自动判档"),
 ):
     """
     浏览器直接打开本路径时是 GET。
     - 不带参数：返回用法说明（不再 405）
-    - 带 ?message=...：方便地址栏快速试跑
+    - 带 ?message=...：方便地址栏快速试跑（可选 ``difficulty``，写错返回 400）
     """
     if message and message.strip():
-        result = run_manus(message.strip(), max_steps=max_steps)
+        result = run_manus(
+            message.strip(), max_steps=max_steps, difficulty=_checked_difficulty(difficulty)
+        )
         tid = result.get("thread_id")
         return AgentRunResponse(
             answer=result["answer"],
@@ -438,9 +468,14 @@ def agent_get_task(task_id: str):
 
 @app.post("/agent/run", response_model=AgentRunResponse)
 def agent_run(body: AgentRunRequest) -> AgentRunResponse:
-    """Run Manus once (sync)；可带 thread_id/session_id 续跑。"""
+    """Run Manus once (sync)；可带 thread_id/session_id 续跑；可选 ``difficulty``（写错返回 400）。"""
     tid = body.thread_id or body.session_id
-    result = run_manus(body.message, max_steps=body.max_steps, thread_id=tid)
+    result = run_manus(
+        body.message,
+        max_steps=body.max_steps,
+        thread_id=tid,
+        difficulty=_checked_difficulty(body.difficulty),
+    )
     out_tid = result.get("thread_id")
     out_task = result.get("task_id") or out_tid
     return AgentRunResponse(

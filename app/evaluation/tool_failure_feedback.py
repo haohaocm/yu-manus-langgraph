@@ -66,7 +66,7 @@ def build_tool_failure_record(
     """
     name = (tool or "").strip() or "unknown"
     text = str(content if content is not None else "")
-    klass = classify_tool_outcome(text)
+    klass = classify_tool_outcome(text, name)
     if klass == "ok":
         return None
     summary = truncate_failure_text(text, head=head, tail=tail)

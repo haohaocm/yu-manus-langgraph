@@ -137,11 +137,11 @@ def _file_in_scope(
     if not abs_path.is_file():
         return False
     try:
-        abs_path.resolve().relative_to(scan_root)
+        rel_to_root = abs_path.resolve().relative_to(scan_root)
     except ValueError:
         return False
     ignore = ignore_dir_names(settings)
-    if path_has_ignored_dir(abs_path, ignore):
+    if path_has_ignored_dir(rel_to_root, ignore):
         return False
     if not is_file_within_size_limit(abs_path, settings):
         return False

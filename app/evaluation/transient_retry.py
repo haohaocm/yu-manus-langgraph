@@ -78,7 +78,7 @@ def retry_transient_tool_messages(
     for msg in tool_messages:
         name = (msg.name or "").strip()
         content = str(msg.content or "")
-        kind = classify_tool_outcome(content)
+        kind = classify_tool_outcome(content, name)
         if kind != "transient" or name == "terminate":
             out.append(msg)
             continue
@@ -95,16 +95,16 @@ def retry_transient_tool_messages(
 
         new_content = content
         attempts = 0
-        while attempts < max_retries and classify_tool_outcome(new_content) == "transient":
+        while attempts < max_retries and classify_tool_outcome(new_content, name) == "transient":
             attempts += 1
             new_content = _invoke_tool(tool, args)
             logs.append(
                 f"transient_retry : name={name} attempt={attempts}/{max_retries} "
-                f"class={classify_tool_outcome(new_content)}"
+                f"class={classify_tool_outcome(new_content, name)}"
             )
 
         # 仍瞬时：改写成契约失败，交给评价/reason（避免 timed_out=true 被当成 tool_ok）
-        if classify_tool_outcome(new_content) == "transient":
+        if classify_tool_outcome(new_content, name) == "transient":
             new_content = (
                 f"error: transient retries exhausted after {attempts}: "
                 f"{new_content[:400]}"

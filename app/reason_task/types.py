@@ -37,12 +37,17 @@ def normalize_task_type(value: str | TaskType | None) -> TaskType:
 
 @dataclass(frozen=True)
 class TaskTypeVerdict:
-    """一次任务类型判定：类型 + 短原因 + 来源 + 命中信号。"""
+    """
+    一次任务类型判定：类型 + 短原因 + 来源 + 命中信号 + 置信度。
+
+    ``confidence``：``high`` 表示可直接定案；``low`` 表示规则拿不准，混合模式下交给小模型复判。
+    """
 
     task_type: TaskType
     reason: str
     source: str = "rules"
     signals: tuple[str, ...] = field(default_factory=tuple)
+    confidence: str = "high"
 
     def to_dict(self) -> dict:
         """序列化，便于日志与测试。"""
@@ -51,4 +56,5 @@ class TaskTypeVerdict:
             "reason": self.reason,
             "source": self.source,
             "signals": list(self.signals),
+            "confidence": self.confidence,
         }

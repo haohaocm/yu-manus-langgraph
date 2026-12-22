@@ -181,7 +181,7 @@ class HttpOpenAIEmbedder:
         return [_l2_normalize(v) for v in all_vectors]
 
 
-def get_embedder(settings: Settings | None = None) -> HttpOpenAIEmbedder:
+def get_embedder(settings: Settings | None = None) -> Embedder:
     """
     返回 bge HTTP embedder。
 
@@ -197,7 +197,7 @@ def get_embedder(settings: Settings | None = None) -> HttpOpenAIEmbedder:
         )
     if backend not in {"http", "openai", "bge"}:
         raise ValueError(f"unknown embedding_backend: {backend!r} (use http)")
-    return HttpOpenAIEmbedder(
+    raw = HttpOpenAIEmbedder(
         base_url=s.embedding_base_url,
         api_key=s.embedding_api_key or s.openai_api_key,
         model=s.embedding_model,
@@ -205,6 +205,20 @@ def get_embedder(settings: Settings | None = None) -> HttpOpenAIEmbedder:
         max_batch=int(getattr(s, "embedding_max_batch", 4) or 4),
         max_chars_per_text=int(getattr(s, "embedding_max_chars", 2000) or 2000),
     )
+    dsn = str(getattr(s, "vec_db_url", "") or "").strip()
+    if bool(getattr(s, "emb_cache_enabled", True)) and dsn:
+        from app.search.embed_cache import CachedEmbedder, PgEmbeddingCache
+
+        try:
+            cache = PgEmbeddingCache(
+                dsn,
+                ttl_days=int(getattr(s, "emb_cache_ttl_days", 30)),
+                max_entries=int(getattr(s, "emb_cache_max_entries", 200_000)),
+            )
+            return CachedEmbedder(raw, cache)
+        except Exception:  # noqa: BLE001 — 缺 psycopg2 等时退回直算
+            return raw
+    return raw
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

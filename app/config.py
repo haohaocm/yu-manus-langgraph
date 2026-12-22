@@ -156,6 +156,12 @@ class Settings(BaseSettings):
     verify_edit_gate_enabled: bool = True
     # 同一轮最多拦截收尾的次数；达到后放行 summarize，但会在结果中标注未通过自检
     verify_edit_gate_max_blocks: int = 2
+    # STEP-STOP T1：规则门禁通过后，用低档（本地）模型判断题目要求是否全部覆盖；默认关
+    completion_judge_enabled: bool = False
+    # 同一轮 AI 裁判最多挡回收尾的次数；达到后放行并在 end_reason 标注
+    completion_judge_max_blocks: int = 2
+    # 裁判输入（题目 + 改动文件内容 + 验证输出）字符预算，适配本地 8K 窗口
+    completion_judge_max_chars: int = 6000
     # V6b：瞬时失败（超时/网络）在 tools 内自动重跑；逻辑失败不走此路径
     plan_tool_transient_retry_enabled: bool = True
     # 首次失败后再试几次（不含第一次）
@@ -206,6 +212,8 @@ class Settings(BaseSettings):
     long_mem_alias_enabled: bool = True
     # REASON-TASK T1：reason 按 task_type 注入 policy；false=不注入
     reason_task_policy_enabled: bool = True
+    # GATE-TRIGGER T0：任务类型分类 hybrid=规则高置信定案否则问本地小模型；rules=仅规则；llm=总问模型
+    task_clf_mode: str = "hybrid"
     # 正文里漏出未解析的 <tool_call> 时：先宽容解析，失败则回喂提示让模型重发；false=按纯文本结束
     toolcall_fallback_enabled: bool = True
     # 同一步内因解析失败重新请求模型的最大次数
@@ -222,10 +230,12 @@ class Settings(BaseSettings):
     search_chunk_overlap: int = 10  # 相邻块重叠行数
     # CHUNK-ROUTE：line=全员行窗（默认）；ast=仅.py AST；auto=按后缀路由（py/md/…）
     search_chunk_mode: str = "line"
-    # 目录黑名单（逗号分隔；路径任一层同名即跳过，如 .venv）
+    # 目录黑名单（逗号分隔；路径任一层同名即跳过，如 .venv；支持 * 通配，如 pytest-of-*）
+    # eval_eng_runs / pytest-of-*：评测与 pytest 临时副本，内容大量重复
     search_ignore_dirs: str = (
         ".git,.venv,venv,node_modules,__pycache__,"
-        ".pytest_cache,search_index,.idea,.vscode"
+        ".pytest_cache,search_index,.idea,.vscode,"
+        "eval_eng_runs,pytest-of-*"
     )
     # 文件 glob 白名单（逗号分隔；只索引匹配类型）
     search_globs: str = (
@@ -234,7 +244,7 @@ class Settings(BaseSettings):
     )
     # 安全阀：单文件过大→跳过该文件；整仓 chunk 过多→建索引报错
     search_max_file_bytes: int = 512_000
-    search_max_chunks: int = 8000
+    search_max_chunks: int = 20000
 
     # EMB-1：仅 bge（http）。禁止 stub 回退；测 EMB 前须开隧道 18001→8001
     embedding_backend: str = "http"
@@ -260,6 +270,12 @@ class Settings(BaseSettings):
     vec_db_url: str = ""
     # 须与 sql/manus_vec_v1.sql 中 vector(N) 一致（bge-m3=1024）
     vec_db_dim: int = 1024
+    # EMB-CACHE T0：向量内容哈希缓存（复用 vec_db_url 同库 embed_cache 表）；false=关闭直算
+    emb_cache_enabled: bool = True
+    # EMB-CACHE T1：超过多少天没被命中就清掉（<=0 关闭该规则）
+    emb_cache_ttl_days: int = 30
+    # EMB-CACHE T1：缓存总行数上限，超出按最久未用删（<=0 关闭该规则）
+    emb_cache_max_entries: int = 200_000
 
     # CRED-SCORE：工具结果统一可信度评估（rules；默认开）
     cred_score_enabled: bool = True

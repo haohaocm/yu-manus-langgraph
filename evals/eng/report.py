@@ -62,6 +62,9 @@ def summarize(runs: list[TaskRun]) -> dict[str, Any]:
         "defs_rejected_total": sum(int(r.metrics.get("defs_rejected") or 0) for r in runs),
         "edit_gate_blocks_total": sum(int(r.metrics.get("edit_gate_blocks") or 0) for r in runs),
         "edit_gate_blocked_runs": sum(1 for r in runs if r.metrics.get("edit_gate_blocks")),
+        "completion_judge_blocks_total": sum(
+            int(r.metrics.get("completion_judge_blocks") or 0) for r in runs
+        ),
         "max_prompt_tokens": max((int(r.metrics.get("max_prompt_tokens") or 0) for r in runs), default=0),
         "max_est_prompt_tokens": max(
             (int(r.metrics.get("max_est_prompt_tokens") or 0) for r in runs), default=0
@@ -224,6 +227,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"覆盖删定义 {s.get('defs_rejected_total', 0)} 次",
         f"- VERIFY-GATE 挡收尾：{s.get('edit_gate_blocks_total', 0)} 次"
         f"（{s.get('edit_gate_blocked_runs', 0)} 次运行触发）",
+        f"- AI 完成裁判挡收尾：{s.get('completion_judge_blocks_total', 0)} 次",
         f"- CTX-8K：最大真实输入 {s.get('max_prompt_tokens', 0)} token"
         f"（估算最大 {s.get('max_est_prompt_tokens', 0)}，真实/估算最大比 {s.get('max_est_ratio', 0)}）；"
         f"裁剪 {s.get('context_trims_total', 0)} 步（{s.get('context_trimmed_runs', 0)} 次运行）",

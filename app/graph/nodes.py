@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -38,7 +38,7 @@ from app.classify import classify_plan_need
 from app.reason_task import (
     block_disallowed_tool_calls,
     build_reason_policy_prompt,
-    classify_task_type,
+    classify_task_type_hybrid,
     filter_tools_for_task_type,
 )
 from app.plan import (
@@ -68,6 +68,7 @@ from app.evaluation import (
     verify_task,
 )
 from app.evaluation.transient_retry import retry_transient_tool_messages
+from app.evaluation.completion_judge import changed_paths, run_completion_judge
 from app.hitl.reject_recovery import apply_hitl_reject_recovery
 from app.tools.path_sandbox import get_workspace_root
 from app.tools.tool_batch_scheduler import invoke_tool_node_path_aware
@@ -748,10 +749,14 @@ def make_replan_node(model: BaseChatModel):
     return replan_node
 
 
-def make_task_clf_node():
+def make_task_clf_node(
+    model_factory: Callable[[], BaseChatModel | None] | None = None,
+):
     """
-    REASON-TASK T0：按有效任务文本判定类型，写入 state。
+    REASON-TASK T0 + GATE-TRIGGER T0：按有效任务文本判定类型，写入 state。
 
+    分类走 ``classify_task_type_hybrid``：规则高置信直接定案，低置信才用
+    ``model_factory`` 懒取本地小模型复判（``TASK_CLF_MODE=rules`` 时从不调模型）。
     不改路由；plan_clf 仍只决定要不要出计划。
     reason 按 task_type 注入 policy（T1）并过滤工具（T2）。
     """
@@ -760,9 +765,9 @@ def make_task_clf_node():
         """执行任务类型分类并追加 step_logs。"""
         logs: list[str] = list(state.get("step_logs") or [])
         user_q = effective_user_task(state)
-        verdict = classify_task_type(user_q)
+        verdict = classify_task_type_hybrid(user_q, model_factory=model_factory)
         logs.append(
-            f"task_clf : type={verdict.task_type.value} "
+            f"task_clf : type={verdict.task_type.value} conf={verdict.confidence} "
             f"source={verdict.source} reason={verdict.reason}"
         )
         return {
@@ -823,12 +828,30 @@ def route_need_plan(state: dict) -> str:
     return "reason"
 
 
-def make_verify_task_node():
+def make_verify_task_node(
+    judge_model_factory: Callable[[], BaseChatModel | None] | None = None,
+):
     """
     任务级收工门禁节点：summarize 之前调用 ``verify_task``。
 
+    判定顺序：规则（计划门禁 + 证据门禁，管硬事实；证据门禁在判成 edit 或本轮成功写过文件时检查）
+    → AI 完成裁判（管需求覆盖，
+    ``COMPLETION_JUDGE_ENABLED`` 打开时才调）。
     通过 → 去 summarize；失败 → 清终态并回 reason（由路由决定）。
+
+    ``judge_model_factory``：按需返回裁判模型（低档 / 本地）；只在真正需要裁判时调用，
+    开关关闭时不会建模型。
     """
+    judge_cache: dict[str, BaseChatModel | None] = {}
+
+    def judge_model() -> BaseChatModel | None:
+        """懒取裁判模型并缓存；工厂缺失或建模型报错返回 None（裁判回退到规则）。"""
+        if "m" not in judge_cache:
+            try:
+                judge_cache["m"] = judge_model_factory() if judge_model_factory else None
+            except Exception:  # noqa: BLE001 — 建不出模型就退回规则
+                judge_cache["m"] = None
+        return judge_cache["m"]
 
     def verify_task_node(state: dict) -> dict:
         """执行任务级核查并写回 last_task_verify。"""
@@ -851,17 +874,26 @@ def make_verify_task_node():
         )
 
         # 改代码类任务的本轮证据门禁：独立于旧计划门禁，只在已准备正常收尾时生效。
+        # GATE-TRIGGER T1：判成 edit，或本轮真有成功写入（分类判错时兜底），任一成立即检查。
         gate_patch: dict = {}
         gate_waived = False
         gate_blocks = 0
         edit_result = None
+        turn_messages = _current_turn_messages(list(state.get("messages") or []))
+        is_edit_type = str(state.get("task_type") or "") == "edit"
+        wrote_files = changed_paths(turn_messages)
         if (
             bool(settings.verify_edit_gate_enabled)
-            and str(state.get("task_type") or "") == "edit"
+            and (is_edit_type or wrote_files)
             and str(state.get("status") or "") in {"completed", "finished"}
         ):
+            if not is_edit_type:
+                logs.append(
+                    f"verify_gate : trigger=writes task_type={state.get('task_type')} "
+                    f"paths={wrote_files[:5]}"
+                )
             edit_result = verify_edit_evidence(
-                _current_turn_messages(list(state.get("messages") or [])),
+                turn_messages,
                 get_workspace_root(settings),
                 task_text=effective_user_task(state),
             )
@@ -897,6 +929,50 @@ def make_verify_task_node():
                         checks=result.checks + edit_result.checks,
                     )
 
+        # STEP-STOP T1：规则都通过后，再由 AI 判断题目要求是否全部覆盖
+        judge_note = ""
+        if (
+            bool(settings.completion_judge_enabled)
+            and result.passed
+            and not gate_waived
+            and str(state.get("status") or "") in {"completed", "finished"}
+            and (is_edit_type or wrote_files)
+        ):
+            judge_blocks = max(0, int(state.get("completion_judge_blocks") or 0))
+            judge_max = max(0, int(settings.completion_judge_max_blocks))
+            if judge_blocks >= judge_max:
+                logs.append(f"completion_judge : skipped after {judge_blocks} blocks")
+                judge_note = f"未通过 AI 完成裁判复核（拦截 {judge_blocks} 次后放行）"
+            else:
+                verdict = run_completion_judge(
+                    judge_model(),
+                    task_text=effective_user_task(state),
+                    turn_messages=turn_messages,
+                    workspace_root=get_workspace_root(settings),
+                    max_chars=int(settings.completion_judge_max_chars),
+                )
+                logs.append(
+                    f"completion_judge : done={verdict.done} source={verdict.source} "
+                    f"missing={list(verdict.missing)[:5]} reason={verdict.reason[:200]}"
+                )
+                if verdict.source == "llm" and not verdict.done:
+                    gate_patch["completion_judge_blocks"] = judge_blocks + 1
+                    items = "\n".join(f"- {x}" for x in verdict.missing) or f"- {verdict.reason}"
+                    result = VerifyTaskResult(
+                        False,
+                        "completion judge: the task requirements are not fully met yet:\n"
+                        f"{items}\n"
+                        "Finish only these missing items (do not redo finished work), "
+                        "verify them, then call terminate.",
+                        checks=result.checks + (f"completion_judge:missing {len(verdict.missing)}",),
+                    )
+                else:
+                    result = VerifyTaskResult(
+                        True,
+                        result.reason,
+                        checks=result.checks + (f"completion_judge:{verdict.source} done",),
+                    )
+
         logs.append(
             f"verify_task : passed={result.passed} reason={result.reason}"
         )
@@ -905,6 +981,9 @@ def make_verify_task_node():
             "last_task_verify": result.as_dict(),
             **gate_patch,
         }
+        if judge_note and result.passed:
+            existing_end = str(state.get("end_reason") or "").strip()
+            patch["end_reason"] = f"{existing_end}；{judge_note}" if existing_end else judge_note
         if gate_waived and edit_result is not None and result.passed:
             existing_end = str(state.get("end_reason") or "").strip()
             note = (
