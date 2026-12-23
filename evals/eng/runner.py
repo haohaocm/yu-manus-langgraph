@@ -147,7 +147,9 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     CTX-8K：``max_prompt_tokens`` 为 vLLM 返回的单次最大真实输入 token，
     ``max_est_prompt_tokens`` 为同口径本地估算最大值，``context_trims`` 为发生裁剪的步数，
     ``est_ratio`` 为各步「真实 / 估算」的最大比值（>1 说明估算偏小，需调小 chars_per_token）；
-    CLOUD-AB：``input_tokens_total`` / ``output_tokens_total`` 为 reason 各步真实用量之和（云端计费用）。
+    CLOUD-AB：``input_tokens_total`` / ``output_tokens_total`` 为 reason 各步真实用量之和（云端计费用）；
+    CTX-8K-DYN：``max_window_ratio`` 为各步「输入（有真实用量取真实，否则取估算）/ 档案窗口」最大值
+    （只统计记录了 ``window`` 的步，接近 1 说明快超窗），``max_tokens_steps`` 为请求带了动态 ``max_tokens`` 的步数。
     """
     from langchain_core.messages import AIMessage, ToolMessage
 
@@ -169,6 +171,8 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     out_total = 0
     cached_in_total = 0
     reasoning_total = 0
+    window_ratio = 0.0
+    max_tokens_steps = 0
     for m in messages or []:
         if isinstance(m, AIMessage):
             real = _prompt_tokens(m)
@@ -184,6 +188,11 @@ def extract_metrics(messages: list) -> dict[str, Any]:
                 trims += 1
             if real and est:
                 est_ratio = max(est_ratio, real / est)
+            window = int(ct.get("window") or 0)
+            if window > 0 and (real or est):
+                window_ratio = max(window_ratio, (real or est) / window)
+            if ct.get("max_tokens"):
+                max_tokens_steps += 1
             fb = (m.additional_kwargs or {}).get("toolcall_fallback") or {}
             fb_parsed += int(fb.get("parsed") or 0)
             fb_retries += int(fb.get("retries") or 0)
@@ -222,6 +231,8 @@ def extract_metrics(messages: list) -> dict[str, Any]:
         "max_est_prompt_tokens": max_est,
         "context_trims": trims,
         "est_ratio": round(est_ratio, 3),
+        "max_window_ratio": round(window_ratio, 3),
+        "max_tokens_steps": max_tokens_steps,
         "input_tokens_total": in_total,
         "cached_input_tokens_total": cached_in_total,
         "output_tokens_total": out_total,

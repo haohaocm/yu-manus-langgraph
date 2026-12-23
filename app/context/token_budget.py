@@ -153,6 +153,64 @@ def effective_context_budget(
     return auto
 
 
+def output_reserve_tokens(*, min_output_tokens: int, max_output_tokens: int = 0) -> int:
+    """
+    CTX-8K-DYN：从窗口里为输出预留的 token 数（只保下限，不再固定预留整段输出上限）。
+
+    - 默认取 ``min_output_tokens``（如 1024）；
+    - 档案配了输出上限 ``max_output_tokens > 0`` 且比下限还小时，以上限封顶（输出不可能超过上限，多留无用）。
+    """
+    floor = max(0, int(min_output_tokens))
+    cap = int(max_output_tokens)
+    return min(floor, cap) if cap > 0 else floor
+
+
+def dynamic_context_budget(
+    *,
+    context_window: int,
+    min_output_tokens: int,
+    safety_margin: int,
+    max_output_tokens: int = 0,
+    tools_tokens: int = 0,
+    explicit_budget: int = 0,
+) -> int:
+    """
+    CTX-8K-DYN：按「本步实际所用模型」的窗口推导消息预算。
+
+    预算 = 窗口 − 工具定义 − 安全余量 − 输出下限（见 :func:`output_reserve_tokens`），
+    再与显式预算（云端成本帽）取较小值；窗口 ≤ 0 时退回显式预算（0=不裁）。
+    与 :func:`effective_context_budget` 的区别只在输出预留：固定上限 → 动态下限。
+    """
+    reserve = output_reserve_tokens(
+        min_output_tokens=min_output_tokens, max_output_tokens=max_output_tokens
+    )
+    return effective_context_budget(
+        context_window=context_window,
+        max_output_tokens=reserve,
+        safety_margin=safety_margin,
+        tools_tokens=tools_tokens,
+        explicit_budget=explicit_budget,
+    )
+
+
+def dynamic_output_tokens(
+    *,
+    context_window: int,
+    est_input_tokens: int,
+    safety_margin: int,
+) -> int:
+    """
+    CTX-8K-DYN：估算本步还能留给输出的 token 数 = 窗口 − 估算输入（含工具定义）− 安全余量。
+
+    窗口 ≤ 0（未知）返回 0；结果不小于 0。只用于观测与后续按需设置 ``max_tokens``。
+    """
+    if context_window <= 0:
+        return 0
+    return max(
+        0, int(context_window) - max(0, int(est_input_tokens)) - max(0, int(safety_margin))
+    )
+
+
 @dataclass(frozen=True)
 class TrimResult:
     """一次进模裁剪的结果。"""
@@ -374,7 +432,10 @@ def trim_messages_to_budget(
 
 __all__ = [
     "TrimResult",
+    "dynamic_context_budget",
+    "dynamic_output_tokens",
     "effective_context_budget",
+    "output_reserve_tokens",
     "estimate_messages_tokens",
     "estimate_tokens",
     "estimate_tools_tokens",

@@ -62,6 +62,15 @@ def build_manus_graph(
 
         return build_chat_model(profile=tier_to_profile("low"))
 
+    def profile_of(node: str) -> str | None:
+        """CTX-8K-DYN：节点实际所用模型档案名（开路由按档位表；否则 None，节点内退回 llm_profile）。"""
+        if route is None:
+            return None
+        try:
+            return route.invoker.route(route.task_tier, node)[1]
+        except Exception:  # noqa: BLE001 — 假调用器等取不到档案时，预算退回 llm_profile
+            return None
+
     tool_list = tools if tools is not None else load_agent_tools()
     graph = StateGraph(ManusState)
     graph.add_node("query_rewrite", make_query_rewrite_node(m("query_rewrite")))
@@ -69,10 +78,14 @@ def build_manus_graph(
     graph.add_node("plan_clf", make_plan_clf_node(m("plan_clf")))
     graph.add_node("plan", make_plan_node(m("plan")))
     graph.add_node("replan", make_replan_node(m("replan")))
-    graph.add_node("reason", make_reason_node(m("reason"), tool_list))
+    graph.add_node(
+        "reason", make_reason_node(m("reason"), tool_list, profile_name=profile_of("reason"))
+    )
     graph.add_node("tools", make_tools_node(tool_list, m("tools")))
     graph.add_node("verify_task", make_verify_task_node(judge_model_factory=lambda: low_model("completion_judge")))
-    graph.add_node("summarize", make_summarize_node(m("summarize")))
+    graph.add_node(
+        "summarize", make_summarize_node(m("summarize"), profile_name=profile_of("summarize"))
+    )
     graph.add_node("persist_run", make_persist_run_node(m("persist_run")))
 
     graph.add_edge(START, "query_rewrite")

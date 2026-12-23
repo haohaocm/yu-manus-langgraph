@@ -34,7 +34,7 @@ def test_resolve_local_profile_defaults() -> None:
     assert p.api_key == "EMPTY"
     assert "Qwen2.5-32B-AWQ" in p.model_name
     assert p.enable_thinking is None
-    assert p.context_window == 8192
+    assert p.context_window == 16384
 
 
 def test_explicit_profile_overrides_setting() -> None:

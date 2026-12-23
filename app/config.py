@@ -40,12 +40,15 @@ class Settings(BaseSettings):
     model_name: str = "qwen4-35b-a3b"
     # CLOUD-QWEN：百炼深度思考开关，经 extra_body.enable_thinking 传；None=不传（服务端默认，vLLM 不认该字段）
     llm_enable_thinking: bool | None = None
+    # CTX-8K-DYN：cloud 档案（百炼 qwen4-35b-a3b，1M 上下文）窗口；MODEL_CONTEXT_WINDOW>0 时以其为准（兼容旧配置）
+    cloud_context_window: int = 1_000_000
 
     # CLOUD-MODEL：local 档案（实验室 vLLM，经本机 18000 隧道；不传 enable_thinking）
     local_openai_base_url: str = "http://127.0.0.1:18000/v1"
     local_openai_api_key: str = "EMPTY"
     local_model_name: str = "/home/data/data_taihy/Qwen2.5-32B-AWQ"
-    local_context_window: int = 8192
+    # 须与服务器 start_qwen_vllm.sh 的 --max-model-len 一致（12-23 由 8192 扩到 16384）
+    local_context_window: int = 16384
     local_max_output_tokens: int = 0
 
     # DEEPSEEK-MODEL：deepseek（V4.1-Flash）/ deepseek_pro（V4-Pro）档案；Key 放 .env.local 的 DEEPSEEK_API_KEY
@@ -55,7 +58,8 @@ class Settings(BaseSettings):
     deepseek_pro_model_name: str = "deepseek-v4-pro"
     # 服务端默认开思考；False=发 thinking.type=disabled（思考 + 多轮工具调用需回传 reasoning_content，LangChain 会丢）
     deepseek_enable_thinking: bool | None = False
-    deepseek_context_window: int = 0
+    # 12-20 探测 deepseek-flash / deepseek-v4-pro 均为 1M 上下文
+    deepseek_context_window: int = 1_000_000
     deepseek_max_output_tokens: int = 0
 
     # MULTI-AGENT-ROUTE：难度档位 → 模型档案（cloud / local / deepseek / deepseek_pro），可在 .env 覆盖
@@ -196,6 +200,10 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = 0
     # CTX-8K：抵消字符估算误差的安全余量（token）
     context_safety_margin: int = 256
+    # CTX-8K-DYN：reason / summarize 按本步实际所用模型档案的窗口推导预算；false=走上面全局 CTX-8K 旧逻辑
+    ctx_dyn_enabled: bool = True
+    # CTX-8K-DYN：从窗口里给输出保底的 token 数（只保下限，不固定预留整段输出上限）
+    ctx_min_output_tokens: int = 1024
     # LONG-MEM V1：reason 旁注入长期记忆摘要的最大字符数；0=不注入
     long_mem_prompt_max_chars: int = 4000
     # LONG-MEM V2：开跑「记住规则」快路径（启发式触发 + LLM 抽取 + 写 agent.md）
@@ -321,7 +329,7 @@ def resolve_model_profile(
             api_key=s.openai_api_key,
             model_name=s.model_name,
             enable_thinking=s.llm_enable_thinking,
-            context_window=int(s.model_context_window),
+            context_window=int(s.model_context_window) or int(s.cloud_context_window),
             max_output_tokens=int(s.llm_max_output_tokens),
         )
     if name == "local":

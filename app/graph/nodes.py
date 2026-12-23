@@ -17,6 +17,8 @@ from app.context.memories import SessionMemory
 from app.context.project import build_model_context
 from app.context.token_budget import (
     TrimResult,
+    dynamic_context_budget,
+    dynamic_output_tokens,
     effective_context_budget,
     estimate_tools_tokens,
     trim_messages_to_budget,
@@ -142,13 +144,50 @@ _TERMINAL_FOR_SUMMARIZE = frozenset(
 )
 
 
-def _context_budget(settings: Any, tools_tokens: int = 0) -> int:
+def _resolve_step_profile(settings: Any, profile_name: str | None) -> Any | None:
     """
-    CTX-8K：由配置推导本次请求的消息 token 预算。
+    CTX-8K-DYN：解析本步实际所用的模型档案（取其窗口 / 输出上限）。
 
-    窗口（``model_context_window``）扣除输出预留、安全余量与工具定义；
-    显式 ``context_token_budget > 0`` 时取较小值；窗口为 0 时退回显式预算（0=不裁）。
+    ``profile_name`` 为空时用 ``settings.llm_profile``（单一模型模式）；
+    档案名未知或配置对象不完整（单测假 settings）时返回 ``None``，调用方退回旧逻辑。
     """
+    from app.config import resolve_model_profile
+
+    name = profile_name or getattr(settings, "llm_profile", None)
+    if not name:
+        return None
+    try:
+        return resolve_model_profile(settings, profile=name)
+    except Exception:  # noqa: BLE001 — 解析失败只影响预算策略，退回旧逻辑
+        return None
+
+
+def _dyn_window(settings: Any, profile: Any | None) -> int:
+    """CTX-8K-DYN 生效时返回本步档案窗口（>0）；开关关、无档案或窗口未配置时返回 0。"""
+    if profile is None or not bool(getattr(settings, "ctx_dyn_enabled", False)):
+        return 0
+    return max(0, int(getattr(profile, "context_window", 0) or 0))
+
+
+def _context_budget(settings: Any, tools_tokens: int = 0, profile: Any | None = None) -> int:
+    """
+    由配置推导本次请求的消息 token 预算。
+
+    - CTX-8K-DYN（开关开、``profile`` 窗口 > 0）：窗口 − 工具定义 − 安全余量 − 输出下限
+      ``ctx_min_output_tokens``，再与显式 ``context_token_budget``（云端成本帽）取较小值；
+    - 否则 CTX-8K 旧逻辑：全局 ``model_context_window`` 扣除固定输出预留、余量与工具定义；
+      窗口为 0 时退回显式预算（0=不裁）。
+    """
+    window = _dyn_window(settings, profile)
+    if window > 0:
+        return dynamic_context_budget(
+            context_window=window,
+            min_output_tokens=int(getattr(settings, "ctx_min_output_tokens", 1024)),
+            max_output_tokens=int(getattr(profile, "max_output_tokens", 0) or 0),
+            safety_margin=int(settings.context_safety_margin),
+            tools_tokens=int(tools_tokens),
+            explicit_budget=int(settings.context_token_budget),
+        )
     return effective_context_budget(
         context_window=int(settings.model_context_window),
         max_output_tokens=int(settings.llm_max_output_tokens),
@@ -158,14 +197,21 @@ def _context_budget(settings: Any, tools_tokens: int = 0) -> int:
     )
 
 
-def _attach_context_trim_meta(ai: AIMessage, trim: TrimResult, tools_tokens: int) -> None:
+def _attach_context_trim_meta(
+    ai: AIMessage,
+    trim: TrimResult,
+    tools_tokens: int,
+    dyn: dict[str, Any] | None = None,
+) -> None:
     """
     把本步进模估算写进 ``ai.additional_kwargs["context_trim"]``（不发给模型）。
 
     供 EVAL-ENG 统计裁剪次数，并与 vLLM 返回的真实 ``prompt_tokens`` 对比校准估算系数。
+    ``dyn``（CTX-8K-DYN 生效时）附 ``profile`` / ``window`` / ``reserved_output`` / ``avail_output``，
+    以及 T1 的 ``max_tokens``（本步实际带上的输出上限；未带为 ``None``）。
     """
     try:
-        ai.additional_kwargs["context_trim"] = {
+        meta: dict[str, Any] = {
             "trimmed": bool(trim.trimmed),
             "budget": int(trim.budget),
             "tokens_before": int(trim.tokens_before),
@@ -173,6 +219,9 @@ def _attach_context_trim_meta(ai: AIMessage, trim: TrimResult, tools_tokens: int
             "tools_tokens": int(tools_tokens),
             "est_prompt_tokens": int(trim.tokens_after) + int(tools_tokens),
         }
+        if dyn:
+            meta.update(dyn)
+        ai.additional_kwargs["context_trim"] = meta
     except Exception:  # noqa: BLE001 — 假模型返回的对象可能不可写，只影响统计
         pass
 
@@ -227,7 +276,53 @@ def _recover_leaked_tool_calls(
     return ai
 
 
-def make_reason_node(model: BaseChatModel, tools: list):
+def _dyn_meta(settings: Any, profile: Any | None, est_input_tokens: int) -> dict[str, Any] | None:
+    """
+    CTX-8K-DYN 生效时生成本步观测字段（档案名、窗口、输出下限、估算剩余输出空间）；不生效返回 ``None``。
+    """
+    window = _dyn_window(settings, profile)
+    if window <= 0:
+        return None
+    from app.context.token_budget import output_reserve_tokens
+
+    return {
+        "profile": str(getattr(profile, "name", "") or ""),
+        "window": window,
+        "reserved_output": output_reserve_tokens(
+            min_output_tokens=int(getattr(settings, "ctx_min_output_tokens", 1024)),
+            max_output_tokens=int(getattr(profile, "max_output_tokens", 0) or 0),
+        ),
+        "avail_output": dynamic_output_tokens(
+            context_window=window,
+            est_input_tokens=est_input_tokens,
+            safety_margin=int(settings.context_safety_margin),
+        ),
+    }
+
+
+def _step_max_tokens_body(profile: Any | None, dyn: dict[str, Any] | None) -> dict[str, Any] | None:
+    """
+    CTX-8K-DYN T1：决定本步请求是否带 ``max_tokens``，需要时返回完整的 ``extra_body``；否则返回 ``None``。
+
+    - 动态预算未生效（``dyn`` 为空，含云端未配窗口 / 开关关）→ 不带，沿用建模型时的静态请求体；
+    - 窗口 > 0 但档案未配输出上限 → 不带：vLLM 缺省就给「窗口 − 真实输入」，比字符估算更准；
+    - 配了输出上限 → ``max_tokens = max(输出下限, min(上限, 估算剩余输出))``，避免「输入 + max_tokens > 窗口」400。
+    返回值在档案原有请求体（如思考开关）基础上覆盖 ``max_tokens``，因为按调用传入的 ``extra_body`` 会整体替换。
+    """
+    if not dyn or profile is None:
+        return None
+    cap = int(getattr(profile, "max_output_tokens", 0) or 0)
+    if cap <= 0:
+        return None
+    from app.llm import build_extra_body
+
+    n = max(int(dyn["reserved_output"]), min(cap, int(dyn["avail_output"])))
+    body = dict(build_extra_body(profile) or {})
+    body["max_tokens"] = n
+    return body
+
+
+def make_reason_node(model: BaseChatModel, tools: list, *, profile_name: str | None = None):
     """
     工厂：生成 reason 节点闭包。
 
@@ -236,6 +331,9 @@ def make_reason_node(model: BaseChatModel, tools: list):
     - 按 task_type 过滤后再 bind_tools，由模型决定是否调用工具
     - 无 tool_calls → completed（随后 summarize）
     - 步数超限 → budget_exceeded
+
+    ``profile_name``：本节点实际所用模型档案（路由模式由档位表决定）；为空时用 ``settings.llm_profile``。
+    CTX-8K-DYN 按该档案窗口推导进模预算。
     """
     def reason(state: dict, config: Optional[RunnableConfig] = None) -> dict:
         """思考一步；若已置取消旗标则写 cancelled 并跳过模型。"""
@@ -384,17 +482,22 @@ def make_reason_node(model: BaseChatModel, tools: list):
             *ctx.messages,
             HumanMessage(content=next_prompt),
         ]
-        # TOK-1 + CTX-8K：按窗口扣除输出 / 工具定义 / 余量后得到消息预算；只裁本轮副本
+        # TOK-1 + CTX-8K(-DYN)：按本步档案窗口扣除工具定义 / 余量 / 输出下限得到消息预算；只裁本轮副本
         cpt = float(settings.context_chars_per_token)
         tools_tokens = estimate_tools_tokens(bound_tools, chars_per_token=cpt)
-        budget = _context_budget(settings, tools_tokens)
+        step_profile = _resolve_step_profile(settings, profile_name)
+        budget = _context_budget(settings, tools_tokens, step_profile)
         trim = trim_messages_to_budget(invoke_messages, budget, chars_per_token=cpt)
         invoke_messages = list(trim.messages)
+        dyn = _dyn_meta(settings, step_profile, int(trim.tokens_after) + int(tools_tokens))
         if trim.trimmed:
+            win_note = (
+                f" window={dyn['window']} out>={dyn['reserved_output']}" if dyn else ""
+            )
             logs.append(
                 f"step{step} : context_trimmed "
                 f"~{trim.tokens_before}->{trim.tokens_after}/{trim.budget} "
-                f"(tools~{tools_tokens})"
+                f"(tools~{tools_tokens}){win_note}"
             )
         if bool(settings.context_dump_projection):
             dump_projected_messages(
@@ -412,11 +515,17 @@ def make_reason_node(model: BaseChatModel, tools: list):
         llm_with_tools = (
             model.bind_tools(bound_tools) if bound_tools else model
         )
+        # CTX-8K-DYN T1：配了输出上限的小窗口档按本步剩余空间带 max_tokens（重试也沿用）
+        step_body = _step_max_tokens_body(step_profile, dyn)
+        if step_body is not None:
+            llm_with_tools = llm_with_tools.bind(extra_body=step_body)
+        if dyn is not None:
+            dyn["max_tokens"] = step_body["max_tokens"] if step_body else None
         ai: AIMessage = llm_with_tools.invoke(invoke_messages)
         ai = _recover_leaked_tool_calls(
             ai, llm_with_tools, invoke_messages, bound_tools, settings, logs, step
         )
-        _attach_context_trim_meta(ai, trim, tools_tokens)
+        _attach_context_trim_meta(ai, trim, tools_tokens, dyn)
 
         tool_calls = ai.tool_calls or []
         thought = (ai.content or "").strip()
@@ -1044,9 +1153,11 @@ def route_after_verify_task(state: dict) -> str:
     return "summarize"
 
 
-def make_summarize_node(model: BaseChatModel):
+def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None):
     """
     总结节点：不绑定工具，把执行过程收成给用户看的最终答复。
+
+    ``profile_name``：本节点实际所用模型档案（路由下固定低档 local）；CTX-8K-DYN 按其窗口推导预算。
 
     SSE-TOK：优先 ``llm.stream`` + StreamWriter 推 token；失败则回退 ``invoke``。
     大厂常见做法：执行轨迹与「对用户可见答案」分离；
@@ -1082,11 +1193,11 @@ def make_summarize_node(model: BaseChatModel):
                 )
             ),
         ]
-        # TOK-1-SUM + CTX-8K：总结出口同样按窗口推导预算（不 bind 工具，故工具定义为 0）
+        # TOK-1-SUM + CTX-8K(-DYN)：总结出口同样按档案窗口推导预算（不 bind 工具，故工具定义为 0）
         settings = get_settings()
         trim = trim_messages_to_budget(
             prompt,
-            _context_budget(settings),
+            _context_budget(settings, 0, _resolve_step_profile(settings, profile_name)),
             chars_per_token=float(settings.context_chars_per_token),
         )
         prompt = list(trim.messages)

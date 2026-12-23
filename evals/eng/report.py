@@ -72,6 +72,10 @@ def summarize(runs: list[TaskRun]) -> dict[str, Any]:
         "context_trims_total": sum(int(r.metrics.get("context_trims") or 0) for r in runs),
         "context_trimmed_runs": sum(1 for r in runs if r.metrics.get("context_trims")),
         "max_est_ratio": max((float(r.metrics.get("est_ratio") or 0) for r in runs), default=0.0),
+        "max_window_ratio": max(
+            (float(r.metrics.get("max_window_ratio") or 0) for r in runs), default=0.0
+        ),
+        "max_tokens_steps_total": sum(int(r.metrics.get("max_tokens_steps") or 0) for r in runs),
         "input_tokens_total": sum(int(r.metrics.get("input_tokens_total") or 0) for r in runs),
         "cached_input_tokens_total": sum(
             int(r.metrics.get("cached_input_tokens_total") or 0) for r in runs
@@ -230,7 +234,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- AI 完成裁判挡收尾：{s.get('completion_judge_blocks_total', 0)} 次",
         f"- CTX-8K：最大真实输入 {s.get('max_prompt_tokens', 0)} token"
         f"（估算最大 {s.get('max_est_prompt_tokens', 0)}，真实/估算最大比 {s.get('max_est_ratio', 0)}）；"
-        f"裁剪 {s.get('context_trims_total', 0)} 步（{s.get('context_trimmed_runs', 0)} 次运行）",
+        f"裁剪 {s.get('context_trims_total', 0)} 步（{s.get('context_trimmed_runs', 0)} 次运行）；"
+        f"窗口占用最高 {round(float(s.get('max_window_ratio', 0) or 0) * 100, 1)}%；"
+        f"带动态 max_tokens {s.get('max_tokens_steps_total', 0)} 步",
         f"- token 用量（reason 步合计）：输入 {s.get('input_tokens_total', 0)}"
         f"（缓存命中 {s.get('cached_input_tokens_total', 0)}），"
         f"输出 {s.get('output_tokens_total', 0)}"
