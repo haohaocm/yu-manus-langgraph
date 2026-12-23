@@ -2,6 +2,25 @@
 
 > 版本约定（自 1.11.30 起）：**`1.月.日`**（如 `1.12.07`），与日历对齐便于日记式发布。
 
+## 1.12.23 — 2026-12-23
+
+收尾门禁与任务分类修复；流式入口接多模型路由；向量缓存与索引对账；提示词瘦身。12 题工程回归 12/12，reason 输入 token −38.1%、实计花费 −42.4%。
+
+### 新增 / 强化
+
+- **STEP-STOP**：瞬时故障分类按工具名区分，修正业务词 timeout 误判；无测试文件时认可 run_shell 手动验证；新增本地 AI 完成裁判 `completion_judge`（`COMPLETION_JUDGE_ENABLED`，默认关）
+- **GATE-TRIGGER**：任务类型改为「规则先判、低置信问本地小模型」混合分类（`TASK_CLF_MODE`）；VERIFY-GATE 在「判成 edit 或本轮成功写过文件」时都检查，分类判错也不漏检
+- **ROUTE-SSE**：流式入口 `/agent/stream` 与 HITL 续跑接多模型路由，续跑沿用首跑档位；各入口可透传 `difficulty`
+- **EMB-CACHE**：Postgres（pgvector，复用 `VEC_DB_URL`）`embed_cache` 向量内容哈希缓存 + 延迟清理（`EMB_CACHE_*`）；真 bge 温缓存建索引 17.07s → 0.09s
+- **IDX-RECONCILE**：检索前文件指纹对账，shell / IDE / git 等外部增删改自动增量同步（`SEARCH_RECONCILE_ENABLED`）
+- **PROMPT-SLIM**：`NEXT_STEP_PROMPT` 改为按需拼装精简块（`PROMPT_SLIM_ENABLED`，可一键回退）
+- **SEARCH-CORPUS-CAP**：索引默认排除评测产物目录，忽略列表支持 `*` 通配，块上限 8000 → 20000
+
+### 说明
+
+- 发布说明：[`doc/records/2026-12-23-1.12.23-发布说明.md`](doc/records/2026-12-23-1.12.23-发布说明.md)
+- 当日安排：[`doc/development/plans/2026-12-23-今日工作安排.md`](doc/development/plans/2026-12-23-今日工作安排.md)
+
 ## 1.12.20 — 2026-12-20
 
 多模型分级路由（本地 + 百炼 qwen + DeepSeek）；规则难度分类器；工程回归集与工具调用加固；Java 网关对接；长期记忆增强。
