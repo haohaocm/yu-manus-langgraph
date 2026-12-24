@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.tools.read_before_edit import BLOCK_PREFIX as RBE_BLOCK_PREFIX
+from app.tools.read_before_edit import STALE_MARKER as RBE_STALE_MARKER
 from evals.eng.grader import GradeResult, grade
 from evals.eng.tasks import EngTask
 
@@ -141,6 +143,11 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     ``truncated_outputs``：``finish_reason=length``（输出被长度上限截断）的 AI 消息数；
     ``fallback_parsed`` / ``fallback_retries``：漏出 tool call 被兜底解析出的调用数 / 为此重新请求模型的次数；
     ``syntax_rejected`` / ``defs_rejected``：写入守卫因语法错误 / 覆盖删定义而拒写的次数；
+    ``read_before_edit_blocks``：READ-BEFORE-EDIT 守卫因「改已有文件前本轮没读过」而摘掉编辑的次数
+    （数 ``error: read_before_edit:`` 开头的工具结果）；
+    ``read_before_edit_stale_blocks``：其中 RBE-STALE「读 / 写之后文件被改过」的拦截次数（同时计入上一项）；
+    ``str_replace_unescaped``：LOCAL-ESCAPE 把双重转义的 ``old`` 还原后改成功的次数
+    （数 ``ok`` 开头且含 ``unescaped=true`` 的工具结果）；
     ``edit_gate_blocks``：VERIFY-GATE 因缺写入或缺测试而挡回收尾的次数
     （数消息中 ``[verify_task_failed]`` 且含 ``edit gate:`` 的 AI 回喂）；
     ``completion_judge_blocks``：STEP-STOP AI 完成裁判挡回收尾的次数（含 ``completion judge:``）；
@@ -161,6 +168,9 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     fb_retries = 0
     syntax_rejected = 0
     defs_rejected = 0
+    rbe_blocks = 0
+    rbe_stale_blocks = 0
+    unescaped_fixes = 0
     edit_gate_blocks = 0
     completion_judge_blocks = 0
     max_prompt = 0
@@ -215,6 +225,12 @@ def extract_metrics(messages: list) -> dict[str, Any]:
                 syntax_rejected += 1
             if text.lstrip().startswith("error: write_file would remove"):
                 defs_rejected += 1
+            if text.lstrip().startswith(RBE_BLOCK_PREFIX):
+                rbe_blocks += 1
+                if RBE_STALE_MARKER in text:
+                    rbe_stale_blocks += 1
+            if text.lstrip().startswith("ok ") and "unescaped=true" in text:
+                unescaped_fixes += 1
     return {
         "tool_calls_total": sum(calls.values()),
         "tool_calls": dict(calls),
@@ -225,6 +241,9 @@ def extract_metrics(messages: list) -> dict[str, Any]:
         "fallback_retries": fb_retries,
         "syntax_rejected": syntax_rejected,
         "defs_rejected": defs_rejected,
+        "read_before_edit_blocks": rbe_blocks,
+        "read_before_edit_stale_blocks": rbe_stale_blocks,
+        "str_replace_unescaped": unescaped_fixes,
         "edit_gate_blocks": edit_gate_blocks,
         "completion_judge_blocks": completion_judge_blocks,
         "max_prompt_tokens": max_prompt,

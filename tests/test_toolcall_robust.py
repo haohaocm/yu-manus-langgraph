@@ -239,8 +239,13 @@ def test_reason_fallback_switch_off(monkeypatch, tmp_path) -> None:
 
 
 def test_recovered_call_really_edits_file(monkeypatch, tmp_path) -> None:
-    """端到端：兜底解析出的 str_replace 经 tools 节点真正改了文件。"""
-    _env(monkeypatch, tmp_path, TOOL_FAILURE_FEEDBACK_ENABLED="false")
+    """端到端：兜底解析出的 str_replace 经 tools 节点真正改了文件（关读后改守卫，只验兜底解析）。"""
+    _env(
+        monkeypatch,
+        tmp_path,
+        TOOL_FAILURE_FEEDBACK_ENABLED="false",
+        READ_BEFORE_EDIT_ENABLED="false",
+    )
     try:
         (tmp_path / "pager.py").write_text("return total // page_size\n", encoding="utf-8")
         args = {"path": "pager.py", "old": "total // page_size", "new": "-(-total // page_size)"}

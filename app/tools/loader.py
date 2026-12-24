@@ -60,7 +60,7 @@ def load_agent_tools(
 
     if s.mcp_enabled:
         client = mcp_client or McpGatewayClient(s)
-        tools.extend(make_mcp_dynamic_tools(client))
+        tools.extend(make_mcp_dynamic_tools(client, s))
     elif include_phase1_helpers:
         tools.extend([add, echo])
 

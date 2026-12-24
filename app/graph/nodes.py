@@ -73,6 +73,7 @@ from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.evaluation.completion_judge import changed_paths, run_completion_judge
 from app.hitl.reject_recovery import apply_hitl_reject_recovery
 from app.tools.path_sandbox import get_workspace_root
+from app.tools.read_before_edit import block_unread_edits
 from app.tools.tool_batch_scheduler import invoke_tool_node_path_aware
 from app.prompts import (
     NEXT_STEP_PROMPT,
@@ -559,7 +560,8 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
     工厂：生成 tools 节点。
 
     内部用 LangGraph 预置 ToolNode 执行 tool_calls；
-    T2 开启时先拦截当前 task_type 不允许的工具，并把错误 ToolMessage 回喂。
+    T2 开启时先拦截当前 task_type 不允许的工具，并把错误 ToolMessage 回喂；
+    READ-BEFORE-EDIT 再拦「改 / 覆盖本轮未读过的已存在文件」的写入调用。
     若 ``TOOL_BATCH_PATH_AWARE`` 开启，则先按路径冲突切批：批间顺序、批内仍可并行。
     仅当执行到 terminate 时写入 completed/abandoned（随后 summarize）。
     普通工具失败不在此结束。
@@ -573,6 +575,14 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
         exec_state, blocked_msgs, blocked_names = block_disallowed_tool_calls(
             state, settings=settings
         )
+        # READ-BEFORE-EDIT：改 / 覆盖本轮未读过的已存在文件 → 摘掉该调用并回喂「先 read_file」
+        exec_state, unread_msgs, unread_paths = block_unread_edits(
+            exec_state,
+            turn_messages=_current_turn_messages(list(state.get("messages") or [])),
+            root=get_workspace_root(settings),
+            settings=settings,
+        )
+        blocked_msgs = [*blocked_msgs, *unread_msgs]
         last_ai = (exec_state.get("messages") or [None])[-1]
         remaining_calls = list(getattr(last_ai, "tool_calls", None) or []) if last_ai else []
 
@@ -603,6 +613,8 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
             logs.append(
                 f"step{step} : reason_task_tool_blocked={blocked_names}"
             )
+        if unread_paths:
+            logs.append(f"step{step} : read_before_edit_blocked={unread_paths}")
         if batch_sizes:
             logs.append(
                 f"step{step} : tool_batches={len(batch_sizes)} sizes={batch_sizes}"

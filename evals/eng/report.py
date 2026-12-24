@@ -60,6 +60,17 @@ def summarize(runs: list[TaskRun]) -> dict[str, Any]:
         "truncated_runs": sum(1 for r in runs if r.metrics.get("truncated_outputs")),
         "syntax_rejected_total": sum(int(r.metrics.get("syntax_rejected") or 0) for r in runs),
         "defs_rejected_total": sum(int(r.metrics.get("defs_rejected") or 0) for r in runs),
+        "read_before_edit_blocks_total": sum(
+            int(r.metrics.get("read_before_edit_blocks") or 0) for r in runs
+        ),
+        "read_before_edit_blocked_runs": sum(1 for r in runs if r.metrics.get("read_before_edit_blocks")),
+        "read_before_edit_stale_blocks_total": sum(
+            int(r.metrics.get("read_before_edit_stale_blocks") or 0) for r in runs
+        ),
+        "str_replace_unescaped_total": sum(
+            int(r.metrics.get("str_replace_unescaped") or 0) for r in runs
+        ),
+        "str_replace_unescaped_runs": sum(1 for r in runs if r.metrics.get("str_replace_unescaped")),
         "edit_gate_blocks_total": sum(int(r.metrics.get("edit_gate_blocks") or 0) for r in runs),
         "edit_gate_blocked_runs": sum(1 for r in runs if r.metrics.get("edit_gate_blocks")),
         "completion_judge_blocks_total": sum(
@@ -228,7 +239,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"输出被长度截断的运行数：{s.get('truncated_runs', 0)}；"
         f"触发 tool call 兜底的运行数：{s.get('fallback_runs', 0)}",
         f"- 写入守卫拒写：语法错误 {s.get('syntax_rejected_total', 0)} 次，"
-        f"覆盖删定义 {s.get('defs_rejected_total', 0)} 次",
+        f"覆盖删定义 {s.get('defs_rejected_total', 0)} 次，"
+        f"没读就改拦截 {s.get('read_before_edit_blocks_total', 0)} 次"
+        f"（{s.get('read_before_edit_blocked_runs', 0)} 次运行触发；"
+        f"其中读后被改 {s.get('read_before_edit_stale_blocks_total', 0)} 次），"
+        f"双转义自动修复 {s.get('str_replace_unescaped_total', 0)} 次"
+        f"（{s.get('str_replace_unescaped_runs', 0)} 次运行触发）",
         f"- VERIFY-GATE 挡收尾：{s.get('edit_gate_blocks_total', 0)} 次"
         f"（{s.get('edit_gate_blocked_runs', 0)} 次运行触发）",
         f"- AI 完成裁判挡收尾：{s.get('completion_judge_blocks_total', 0)} 次",

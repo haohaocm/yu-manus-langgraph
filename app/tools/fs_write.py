@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import ast
 import difflib
+import re
 from pathlib import Path
 
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
 from app.search.incremental import mark_dirty, normalize_index_path
+from app.tools.file_fingerprint import fingerprint_bytes
 from app.tools.path_lock import locked_write
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
 
@@ -178,6 +180,24 @@ def _closest_line(old: str, text: str) -> tuple[int, str] | None:
     return best[1], best[2]
 
 
+_ESCAPE_SEQ_RE = re.compile(r'\\(n|t|r|"|\\)')
+_ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+_DOUBLE_ESCAPE_HINT = (
+    "; hint: old contains a literal backslash-n but no real newline — the JSON argument "
+    "was probably double-escaped; use a single \\n escape for newlines"
+)
+
+
+def _looks_double_escaped(s: str) -> bool:
+    """疑似 JSON 多转义了一层：没有真换行，却含字面量反斜杠 + n。"""
+    return "\n" not in s and "\\n" in s
+
+
+def _unescape_once(s: str) -> str:
+    """按 JSON 规则把 ``\\n`` ``\\t`` ``\\r`` ``\\"`` ``\\\\`` 还原一层；其它反斜杠原样保留。"""
+    return _ESCAPE_SEQ_RE.sub(lambda m: _ESCAPE_MAP[m.group(1)], s)
+
+
 def _backup_path(target: Path) -> Path:
     return target.with_name(target.name + _BAK_SUFFIX)
 
@@ -206,7 +226,7 @@ def write_text_safe(
     """
     整文件写入：新建或覆盖。不接收「旧内容」——要局部替换请用 ``str_replace_safe``。
 
-    返回 ``ok ...`` 或 ``error: ...``（与读工具风格一致）。
+    返回 ``ok ...`` 或 ``error: ...``（与读工具风格一致）；成功时带 ``sha=``（写入后内容指纹，供 RBE-STALE 比对）。
     """
     limit = _max_write_bytes(settings, max_write_bytes)
     bad = _reject_content(content, max_bytes=limit)
@@ -250,7 +270,7 @@ def write_text_safe(
             return f"error: cannot write {path}: {exc}"
 
         _maybe_mark_search_dirty(path, target, root=root, settings=settings)
-        return f"ok path={path} bytes={len(raw)} backup={bak_name}"
+        return f"ok path={path} bytes={len(raw)} backup={bak_name} sha={fingerprint_bytes(raw)}"
 
 
 def str_replace_safe(
@@ -269,6 +289,10 @@ def str_replace_safe(
 
     - ``replace_all=False``（默认）：``old`` 必须恰好出现一次，否则报错
     - ``replace_all=True``：替换全部出现；一次都没有则报错
+    - LOCAL-ESCAPE：``old`` 一次都找不到且疑似双重转义（无真换行、含字面 ``\\n``）时，
+      开关 ``str_replace_unescape_enabled`` 开则把 ``old``（及同样疑似的 ``new``）还原一层再匹配，
+      成功结果带 ``unescaped=true``；仍找不到或开关关时，报错追加双重转义提示
+    - 成功结果带 ``sha=``：替换后整文件内容指纹（RBE-STALE 守卫据此判断之后是否被外部改过）
     """
     if not isinstance(old, str) or not isinstance(new, str):
         return "error: old and new must be str"
@@ -302,6 +326,16 @@ def str_replace_safe(
             return f"error: file is not valid UTF-8: {path}"
 
         count = text.count(old)
+        unescaped = False
+        if count == 0:
+            suspicious = _looks_double_escaped(old)
+            if suspicious and _flag(settings, "str_replace_unescape_enabled"):
+                fixed_old = _unescape_once(old)
+                fixed_count = text.count(fixed_old)
+                if fixed_count > 0:
+                    old, count, unescaped = fixed_old, fixed_count, True
+                    if _looks_double_escaped(new):
+                        new = _unescape_once(new)
         if count == 0:
             msg = (
                 f"error: old text not found in {path}; "
@@ -312,10 +346,13 @@ def str_replace_safe(
             if closest is not None:
                 lineno, line = closest
                 msg += f"; closest line {lineno}: {line[:200]!r}"
+            if suspicious:
+                msg += _DOUBLE_ESCAPE_HINT
             return msg
         if not replace_all and count > 1:
+            note = " (after undoing double-escaped \\n in old)" if unescaped else ""
             return (
-                f"error: old text found {count} times in {path}; "
+                f"error: old text found {count} times in {path}{note}; "
                 "pass replace_all=true to replace all, or make old unique"
             )
 
@@ -348,7 +385,8 @@ def str_replace_safe(
         return (
             f"ok path={path} bytes={len(out)} "
             f"replacements={count if replace_all else 1} "
-            f"backup={bak_name}"
+            f"backup={bak_name} sha={fingerprint_bytes(out)}"
+            + (" unescaped=true" if unescaped else "")
         )
 
 
@@ -358,7 +396,11 @@ def write_file(path: str, content: str) -> str:
 
     WARNING: the whole file becomes exactly `content`; anything not included in `content`
     is deleted. To add a function or change part of an existing file, use `str_replace`
-    instead. Only overwrite an existing file after reading it with `read_file` this run.
+    instead. To overwrite an EXISTING file you must first `read_file` it in an EARLIER step
+    of this task (a read in the same tool-call batch does not count; a file you wrote yourself
+    earlier in this task is fine); otherwise the write is rejected with `error: read_before_edit`
+    and the file is unchanged. If the file changed after your last read/write (e.g. via `run_shell`),
+    `read_file` it again first. New files need no read.
     For `.py` files the write is rejected (file unchanged) if `content` is not valid Python
     or drops existing top-level functions/classes.
 
@@ -376,6 +418,11 @@ def str_replace(path: str, old: str, new: str, replace_all: bool = False) -> str
 
     Preferred way to modify or extend an existing file: to add a function, anchor `old`
     on an existing line and put that line plus the new code in `new`.
+    You must `read_file` the target in an EARLIER step of this task before editing it (a read in
+    the same tool-call batch does not count; a file you wrote yourself earlier in this task is
+    fine); otherwise the edit is rejected with
+    `error: read_before_edit` and the file is unchanged. If the file changed after your last
+    read/write (e.g. via `run_shell`), `read_file` it again first.
     For `.py` files the edit is rejected (file unchanged) if it would make the file invalid Python.
 
     Args:

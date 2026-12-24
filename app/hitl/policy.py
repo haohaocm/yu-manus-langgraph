@@ -297,6 +297,22 @@ def _classify_by_args_and_schema(
     )
 
 
+def looks_readonly_mcp_call(
+    tool_name: str,
+    args: Mapping[str, Any] | None = None,
+    *,
+    schema: Mapping[str, Any] | str | None = None,
+) -> bool:
+    """
+    单笔 MCP 调用是否像只读（与 HITL 动态分级同一套启发式，ALLOW_AUTO 即只读）。
+
+    供 ``mcp_call_many`` 分段并发（MCP-PAR T0）使用：只读的可并发，其余一律当写、按原顺序单独执行。
+    看不出只读 → False（偏严）。
+    """
+    verdict = _classify_by_args_and_schema(tool_name, args or {}, schema=schema, default_risk="mcp")
+    return verdict.decision == HitlDecision.ALLOW_AUTO
+
+
 def _classify_mcp_gateway(
     gateway_name: str,
     args: Mapping[str, Any],

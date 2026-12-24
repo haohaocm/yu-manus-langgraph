@@ -85,7 +85,7 @@ When using remote MCP capabilities:
 - Call `mcp_list_tools` to see tool names and short descriptions (no full parameter schemas).
 - Call `mcp_tool_schema` with the chosen tool name to load its parameter JSON schema.
 - Then call `mcp_call` with that name and `arguments_json` as a JSON object string.
-- For multiple independent MCP calls in one step, you may use `mcp_call_many` with a JSON array (currently runs serially).
+- For multiple independent MCP calls in one step, you may use `mcp_call_many` with a JSON array (consecutive read-only calls run concurrently; calls that may modify state run alone, in order).
 - Do not assume MCP tool argument shapes without reading the schema first.
 
 When the task is fully done, call `terminate` with outcome="success" and a short reason.

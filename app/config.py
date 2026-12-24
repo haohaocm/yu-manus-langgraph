@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     mcp_gateway_url: str = "http://127.0.0.1:8090/mcp"
     mcp_enabled: bool = False
     mcp_caller_id: str = "yu-manus-langgraph"
+    # MCP-PAR：mcp_call_many 连续只读调用并发（写调用作分隔点按原顺序执行）
+    mcp_par_enabled: bool = True
+    mcp_par_max_workers: int = 4
 
     api_host: str = "127.0.0.1"
     api_port: int = 8200
@@ -204,6 +207,12 @@ class Settings(BaseSettings):
     ctx_dyn_enabled: bool = True
     # CTX-8K-DYN：从窗口里给输出保底的 token 数（只保下限，不固定预留整段输出上限）
     ctx_min_output_tokens: int = 1024
+    # READ-BEFORE-EDIT：str_replace / write_file 改已存在文件前须本轮已 read_file（或自己写过）；false=不拦
+    read_before_edit_enabled: bool = True
+    # RBE-STALE：读 / 写之后文件指纹变了（run_shell 或外部改过）也拦，要求重读；false=只查是否读过
+    read_before_edit_stale_check: bool = True
+    # LOCAL-ESCAPE：str_replace 的 old 找不到且疑似双重转义（字面 \n、无真换行）时还原一层再匹配；false=只报错提示
+    str_replace_unescape_enabled: bool = True
     # LONG-MEM V1：reason 旁注入长期记忆摘要的最大字符数；0=不注入
     long_mem_prompt_max_chars: int = 4000
     # LONG-MEM V2：开跑「记住规则」快路径（启发式触发 + LLM 抽取 + 写 agent.md）

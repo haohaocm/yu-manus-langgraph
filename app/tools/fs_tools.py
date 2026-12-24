@@ -11,6 +11,7 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
+from app.tools.file_fingerprint import fingerprint_bytes
 from app.tools.path_lock import locked_read
 from app.tools.path_sandbox import (
     PathSandboxError,
@@ -83,6 +84,7 @@ def read_file_text(
 
     - offset: 起始行号（从 1 开始）
     - limit: 最多返回多少行
+    - 头行末尾带 ``sha=``：整文件内容指纹（RBE-STALE 守卫据此判断读后是否被改过）
     """
     try:
         target = resolve_read_safe(path, root=root, settings=settings)
@@ -122,7 +124,7 @@ def read_file_text(
             body = body[:max_chars] + f"\n... truncated, max_chars={max_chars}"
 
         end_line = start + len(chunk)
-        meta = f"file={path} lines={offset}-{end_line} of {len(lines)}"
+        meta = f"file={path} lines={offset}-{end_line} of {len(lines)} sha={fingerprint_bytes(raw)}"
         return meta + "\n" + body
 
 
