@@ -71,6 +71,12 @@ def summarize(runs: list[TaskRun]) -> dict[str, Any]:
             int(r.metrics.get("str_replace_unescaped") or 0) for r in runs
         ),
         "str_replace_unescaped_runs": sum(1 for r in runs if r.metrics.get("str_replace_unescaped")),
+        "str_replace_diff_hints_total": sum(
+            int(r.metrics.get("str_replace_diff_hints") or 0) for r in runs
+        ),
+        "str_replace_hint_recovered_total": sum(
+            int(r.metrics.get("str_replace_hint_recovered") or 0) for r in runs
+        ),
         "edit_gate_blocks_total": sum(int(r.metrics.get("edit_gate_blocks") or 0) for r in runs),
         "edit_gate_blocked_runs": sum(1 for r in runs if r.metrics.get("edit_gate_blocks")),
         "completion_judge_blocks_total": sum(
@@ -244,7 +250,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"（{s.get('read_before_edit_blocked_runs', 0)} 次运行触发；"
         f"其中读后被改 {s.get('read_before_edit_stale_blocks_total', 0)} 次），"
         f"双转义自动修复 {s.get('str_replace_unescaped_total', 0)} 次"
-        f"（{s.get('str_replace_unescaped_runs', 0)} 次运行触发）",
+        f"（{s.get('str_replace_unescaped_runs', 0)} 次运行触发），"
+        f"断点提示 {s.get('str_replace_diff_hints_total', 0)} 次"
+        f"（其后改成功 {s.get('str_replace_hint_recovered_total', 0)} 次）",
         f"- VERIFY-GATE 挡收尾：{s.get('edit_gate_blocks_total', 0)} 次"
         f"（{s.get('edit_gate_blocked_runs', 0)} 次运行触发）",
         f"- AI 完成裁判挡收尾：{s.get('completion_judge_blocks_total', 0)} 次",

@@ -10,6 +10,7 @@ EVAL-ENG 执行器：准备临时工作区 → 跑 Agent（或参考答案）→
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.tools.fs_write import DIFF_HINT_MARKER
 from app.tools.read_before_edit import BLOCK_PREFIX as RBE_BLOCK_PREFIX
 from app.tools.read_before_edit import STALE_MARKER as RBE_STALE_MARKER
 from evals.eng.grader import GradeResult, grade
@@ -136,6 +138,11 @@ def classify_failure(run: TaskRun) -> str:
     return "tests_failed"
 
 
+# str_replace 找不到 / 改成功的结果里取路径（与 app/tools/fs_write.str_replace_safe 文案对齐）
+_NOT_FOUND_PATH_RE = re.compile(r"error: old text not found in (.+?); ")
+_OK_REPLACE_PATH_RE = re.compile(r"ok path=(\S+) bytes=\d+ replacements=")
+
+
 def extract_metrics(messages: list) -> dict[str, Any]:
     """
     从图返回的 messages 统计工具调用次数（按工具名）、工具报错数，
@@ -148,6 +155,8 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     ``read_before_edit_stale_blocks``：其中 RBE-STALE「读 / 写之后文件被改过」的拦截次数（同时计入上一项）；
     ``str_replace_unescaped``：LOCAL-ESCAPE 把双重转义的 ``old`` 还原后改成功的次数
     （数 ``ok`` 开头且含 ``unescaped=true`` 的工具结果）；
+    ``str_replace_diff_hints``：STR-REPLACE-DIFF-HINT 断点提示出现次数（``old text not found`` 报错含 ``; mismatch:``）；
+    ``str_replace_hint_recovered``：断点提示之后，同一文件后续某次 ``str_replace`` 改成功的次数（每次提示最多计 1 次）；
     ``edit_gate_blocks``：VERIFY-GATE 因缺写入或缺测试而挡回收尾的次数
     （数消息中 ``[verify_task_failed]`` 且含 ``edit gate:`` 的 AI 回喂）；
     ``completion_judge_blocks``：STEP-STOP AI 完成裁判挡回收尾的次数（含 ``completion judge:``）；
@@ -171,6 +180,9 @@ def extract_metrics(messages: list) -> dict[str, Any]:
     rbe_blocks = 0
     rbe_stale_blocks = 0
     unescaped_fixes = 0
+    diff_hints = 0
+    hint_recovered = 0
+    hinted_paths: set[str] = set()
     edit_gate_blocks = 0
     completion_judge_blocks = 0
     max_prompt = 0
@@ -231,6 +243,14 @@ def extract_metrics(messages: list) -> dict[str, Any]:
                     rbe_stale_blocks += 1
             if text.lstrip().startswith("ok ") and "unescaped=true" in text:
                 unescaped_fixes += 1
+            hinted = _NOT_FOUND_PATH_RE.match(text.lstrip())
+            if hinted and DIFF_HINT_MARKER in text:
+                diff_hints += 1
+                hinted_paths.add(hinted.group(1))
+            ok_replace = _OK_REPLACE_PATH_RE.match(text.lstrip())
+            if ok_replace and ok_replace.group(1) in hinted_paths:
+                hint_recovered += 1
+                hinted_paths.discard(ok_replace.group(1))
     return {
         "tool_calls_total": sum(calls.values()),
         "tool_calls": dict(calls),
@@ -244,6 +264,8 @@ def extract_metrics(messages: list) -> dict[str, Any]:
         "read_before_edit_blocks": rbe_blocks,
         "read_before_edit_stale_blocks": rbe_stale_blocks,
         "str_replace_unescaped": unescaped_fixes,
+        "str_replace_diff_hints": diff_hints,
+        "str_replace_hint_recovered": hint_recovered,
         "edit_gate_blocks": edit_gate_blocks,
         "completion_judge_blocks": completion_judge_blocks,
         "max_prompt_tokens": max_prompt,

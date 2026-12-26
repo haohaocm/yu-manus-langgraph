@@ -213,6 +213,8 @@ class Settings(BaseSettings):
     read_before_edit_stale_check: bool = True
     # LOCAL-ESCAPE：str_replace 的 old 找不到且疑似双重转义（字面 \n、无真换行）时还原一层再匹配；false=只报错提示
     str_replace_unescape_enabled: bool = True
+    # STR-REPLACE-DIFF-HINT：str_replace 找不到 old 时逐行比对，报「第几行漏抄 / 不同」；false=只给最像的一行
+    str_replace_diff_hint_enabled: bool = True
     # LONG-MEM V1：reason 旁注入长期记忆摘要的最大字符数；0=不注入
     long_mem_prompt_max_chars: int = 4000
     # LONG-MEM V2：开跑「记住规则」快路径（启发式触发 + LLM 抽取 + 写 agent.md）

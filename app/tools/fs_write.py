@@ -180,6 +180,122 @@ def _closest_line(old: str, text: str) -> tuple[int, str] | None:
     return best[1], best[2]
 
 
+DIFF_HINT_MARKER = "; mismatch:"
+_SHORTEN_TIP = (
+    "; tip: copy a shorter old (3-5 unique lines right around the change) "
+    "verbatim from the latest read_file output"
+)
+_SKIP_LOOKAHEAD = 3
+_MAX_ANCHORS = 50
+
+
+def _clip(line: str) -> str:
+    """报错里引用一行原文：截 200 字符并 repr，保留缩进与引号便于模型逐字复制。"""
+    return repr(line[:200])
+
+
+def _find_anchors(first: str, file_lines: list[str]) -> list[int]:
+    """
+    找 ``old`` 首个非空行在文件中可能对应的行（0 基下标，最多 ``_MAX_ANCHORS`` 个）。
+
+    命中条件：去首尾空白后完全相等，或文件行以它结尾（``old`` 从一行中间开始抄）。
+    """
+    target = first.strip()
+    hits: list[int] = []
+    for idx, line in enumerate(file_lines):
+        if line.strip() == target or line.endswith(first):
+            hits.append(idx)
+            if len(hits) >= _MAX_ANCHORS:
+                break
+    return hits
+
+
+def _walk_from(
+    old_lines: list[str], file_lines: list[str], i: int, j: int
+) -> tuple[int, str | None]:
+    """
+    从 ``old`` 第 i 行、文件第 j 行（均 0 基）起逐行比对，找第一处断点。
+
+    返回 ``(连续对上的行数, 断点描述)``；全部对上时描述为 None。
+    首行允许是文件行的后缀、末行允许是文件行的前缀（``str_replace`` 是子串匹配）。
+    断点按「空白不同 → 漏抄文件行 → old 多一行 → 超出文件末尾 → 内容不同」的顺序判定。
+    """
+    first_i, last_i = i, len(old_lines) - 1
+    matched = 0
+    while i < len(old_lines):
+        o = old_lines[i]
+        if j >= len(file_lines):
+            return matched, (
+                f"old line {i + 1} and after run past the end of the file "
+                f"(file has {len(file_lines)} lines)"
+            )
+        f = file_lines[j]
+        same = (
+            o == f
+            or (i == first_i and o.strip() != "" and f.endswith(o))
+            or (i == last_i and f.startswith(o))
+        )
+        if same:
+            matched += 1
+            i += 1
+            j += 1
+            continue
+        if o.strip() == f.strip():
+            return matched, (
+                f"old line {i + 1} has different indentation/whitespace "
+                f"from file line {j + 1}: {_clip(f)}"
+            )
+        if o.strip():
+            for k in range(1, _SKIP_LOOKAHEAD + 1):
+                if j + k < len(file_lines) and file_lines[j + k].strip() == o.strip():
+                    skipped = file_lines[j : j + k]
+                    where = f"line {j + 1}" if k == 1 else f"lines {j + 1}-{j + k}"
+                    quoted = " | ".join(_clip(s) for s in skipped)
+                    return matched, (
+                        f"old line {i + 1} skips file {where} (missing from old): {quoted}"
+                    )
+        if i + 1 < len(old_lines) and f.strip() and old_lines[i + 1].strip() == f.strip():
+            return matched, (
+                f"old line {i + 1} is not in the file: {_clip(o)} "
+                f"(file line {j + 1} is {_clip(f)})"
+            )
+        return matched, (
+            f"old line {i + 1} differs from file line {j + 1}: "
+            f"old {_clip(o)} vs file {_clip(f)}"
+        )
+    return matched, None
+
+
+def _diff_hint(old: str, text: str) -> str | None:
+    """
+    STR-REPLACE-DIFF-HINT：``old`` 整体找不到时，指出它从哪一行开始与文件对不上。
+
+    用 ``old`` 首个非空行在文件里定位锚点（多处时取连续对上最多的），再逐行比对；
+    返回以 ``DIFF_HINT_MARKER`` 开头的报错片段；首行在文件里找不到时返回 None（调用方退回 closest line）。
+    """
+    old_lines = old.splitlines()
+    file_lines = text.splitlines()
+    start = next((k for k, line in enumerate(old_lines) if line.strip()), None)
+    if start is None:
+        return None
+    anchors = _find_anchors(old_lines[start], file_lines)
+    if not anchors:
+        return None
+    best: tuple[int, int, str | None] | None = None
+    for a in anchors:
+        matched, desc = _walk_from(old_lines, file_lines, start, a)
+        if best is None or matched > best[0]:
+            best = (matched, a, desc)
+    matched, anchor, desc = best
+    if desc is None:
+        eol = " (the file uses CRLF line endings)" if "\r\n" in text else ""
+        desc = (
+            f"every line of old matches file lines {anchor + 1}-{anchor + matched}, "
+            f"but not as one block; check trailing whitespace and line endings{eol}"
+        )
+    return f"{DIFF_HINT_MARKER} old starts at file line {anchor + 1}; {desc}"
+
+
 _ESCAPE_SEQ_RE = re.compile(r'\\(n|t|r|"|\\)')
 _ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
 _DOUBLE_ESCAPE_HINT = (
@@ -292,6 +408,8 @@ def str_replace_safe(
     - LOCAL-ESCAPE：``old`` 一次都找不到且疑似双重转义（无真换行、含字面 ``\\n``）时，
       开关 ``str_replace_unescape_enabled`` 开则把 ``old``（及同样疑似的 ``new``）还原一层再匹配，
       成功结果带 ``unescaped=true``；仍找不到或开关关时，报错追加双重转义提示
+    - STR-REPLACE-DIFF-HINT：找不到时（开关 ``str_replace_diff_hint_enabled``）逐行比对给出断点
+      （``; mismatch: ...`` + 缩短 old 建议）；首行在文件里都找不到时退回 ``closest line`` 提示
     - 成功结果带 ``sha=``：替换后整文件内容指纹（RBE-STALE 守卫据此判断之后是否被外部改过）
     """
     if not isinstance(old, str) or not isinstance(new, str):
@@ -342,10 +460,16 @@ def str_replace_safe(
                 "call read_file first and copy old verbatim from its output, "
                 "including indentation and line breaks"
             )
-            closest = _closest_line(old, text)
-            if closest is not None:
-                lineno, line = closest
-                msg += f"; closest line {lineno}: {line[:200]!r}"
+            hint = None
+            if _flag(settings, "str_replace_diff_hint_enabled"):
+                hint = _diff_hint(_unescape_once(old) if suspicious else old, text)
+            if hint:
+                msg += hint + _SHORTEN_TIP
+            else:
+                closest = _closest_line(old, text)
+                if closest is not None:
+                    lineno, line = closest
+                    msg += f"; closest line {lineno}: {line[:200]!r}"
             if suspicious:
                 msg += _DOUBLE_ESCAPE_HINT
             return msg
