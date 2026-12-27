@@ -11,10 +11,10 @@ from typing import Any
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app import __version__
 from app.config import get_settings
@@ -27,15 +27,19 @@ from app.manus import (
 )
 from app.routing.tiers import parse_difficulty
 from app.runtime.cancel_registry import active_run_id, is_cancelled, request_cancel
+from app.runtime.stream_runs import get_stream_run_registry
 from app.search.compare_demo import compare_bge_search
 from app.search.embed import EmbeddingError, get_embedder
+from app.api.attachments import router as attachments_router
 from app.api.ingress_auth import install_ingress_api_key_middleware
 from app.api.workspace import router as workspace_router
+from app.multimodal.contracts import AttachmentAccessError, MultimodalInputError
 from app.tasks.store import get_task_store
 
 app = FastAPI(title="yu-manus-langgraph", version=__version__)
 install_ingress_api_key_middleware(app)
 app.include_router(workspace_router)
+app.include_router(attachments_router)
 app.mount(
     "/static",
     StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),
@@ -44,7 +48,17 @@ app.mount(
 
 
 class AgentRunRequest(BaseModel):
-    message: str = Field(..., min_length=1)
+    """S2-T0 IMG-CONTRACT：message 与 attachment_ids 至少一项非空，旧客户端只传 message 照常兼容。"""
+
+    message: str = Field(default="")
+    attachment_ids: list[str] = Field(
+        default_factory=list,
+        description="有序图片附件 ID 列表（可与空 message 组合发纯图）",
+    )
+    owner_id: str | None = Field(
+        default=None,
+        description="当前用户或本地会话归属标识；空则默认 local",
+    )
     # CA-4：与 thread_id 同义；续跑请传上次返回的值
     session_id: str | None = None
     thread_id: str | None = Field(
@@ -54,6 +68,28 @@ class AgentRunRequest(BaseModel):
     max_steps: int | None = Field(default=None, ge=1, le=50)
     # ROUTE-SSE T1：可选任务难度（low/mid/high 或 easy/medium/hard）；空则由程序自动判档
     difficulty: str | None = None
+    # S2-T3 预留：幂等键，防止网络重试或双击重复启动模型
+    idempotency_key: str | None = None
+    # S2-T4 预留：图片外发单轮单独授权或绑定凭证
+    image_outbound_authorized: bool = False
+    image_grant_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_message_or_attachments(self) -> "AgentRunRequest":
+        """校验 message 与 attachment_ids 至少一项非空，并对 attachment_ids 去空白保序去重。"""
+        text = (self.message or "").strip()
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in self.attachment_ids or []:
+            aid = str(raw or "").strip()
+            if aid and aid not in seen:
+                seen.add(aid)
+                cleaned.append(aid)
+        if not text and not cleaned:
+            raise ValueError("message and attachment_ids cannot both be empty")
+        self.message = text
+        self.attachment_ids = cleaned
+        return self
 
 
 class AgentRunResponse(BaseModel):
@@ -70,6 +106,8 @@ class AgentRunResponse(BaseModel):
     session_id: str | None = None
     thread_id: str | None = None
     task_id: str | None = None
+    run_id: str = ""
+    attachment_ids: list[str] = Field(default_factory=list)
 
 
 class EmbedCompareRequest(BaseModel):
@@ -171,6 +209,125 @@ def agent_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/agent/stream")
+def agent_stream_post(
+    body: AgentRunRequest,
+    idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    x_session_owner: str | None = Header(default=None, alias="X-Session-Owner"),
+):
+    """
+    S2-T3（IMG-STREAM）：POST SSE 流式入口（与 /agent/run 共用请求模型与入图逻辑）。
+
+    - 正文与图片引用均在 POST JSON 请求体，URL 中绝不暴露正文或图片数据；
+    - 支持 ``idempotency_key`` / ``Idempotency-Key`` 幂等防重：重复提交或断线重连不二次启动模型；
+    - 若附件归属校验失败，在开启流之前同步返回 403/404/410/422；
+    - 返回 ``X-Run-Id`` 头，配合 ``GET /agent/runs/{run_id}`` 随时查询运行态。
+    """
+    tier = _checked_difficulty(body.difficulty)
+    tid = body.thread_id or body.session_id
+    owner = (body.owner_id or x_session_owner or "local").strip() or "local"
+    idem_key = (body.idempotency_key or idempotency_key_header or "").strip() or None
+    stream_reg = get_stream_run_registry()
+
+    record, is_replay = stream_reg.acquire(
+        idempotency_key=idem_key,
+        owner_id=owner,
+        attachment_ids=list(body.attachment_ids),
+    )
+    if is_replay:
+        def replay_gen():
+            cached, status = stream_reg.snapshot_events(record.run_id)
+            for ev in cached:
+                yield f"data: {json.dumps({**ev, 'replayed': True}, ensure_ascii=False)}\n\n"
+            yield (
+                "data: "
+                + json.dumps(
+                    {
+                        "type": "run_status",
+                        "replayed": True,
+                        **record.to_status_dict(),
+                        "status": status,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n\n"
+            )
+
+        return StreamingResponse(
+            replay_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+                "X-Run-Id": record.run_id,
+                "X-Idempotent-Replayed": "true",
+            },
+        )
+
+    if body.attachment_ids:
+        from app.multimodal.contracts import get_attachment_registry
+
+        att_reg = get_attachment_registry()
+        try:
+            for aid in body.attachment_ids:
+                att_reg.get(aid, owner_id=owner)
+        except AttachmentAccessError as exc:
+            stream_reg.mark_finished(record.run_id, status="error", error=str(exc))
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    def event_gen():
+        try:
+            for ev in iter_manus_events(
+                body.message,
+                max_steps=body.max_steps,
+                thread_id=tid,
+                persist_event_log=True,
+                difficulty=tier,
+                attachment_ids=body.attachment_ids,
+                owner_id=owner,
+                run_id=record.run_id,
+            ):
+                stream_reg.record_event(record.run_id, ev)
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            stream_reg.mark_finished(record.run_id)
+        except (MultimodalInputError, AttachmentAccessError) as exc:
+            err_ev = {
+                "type": "error",
+                "error": str(exc),
+                "status_code": exc.status_code,
+                "run_id": record.run_id,
+            }
+            stream_reg.record_event(record.run_id, err_ev)
+            stream_reg.mark_finished(record.run_id, status="error", error=str(exc))
+            yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001
+            err_ev = {"type": "error", "error": str(exc), "run_id": record.run_id}
+            stream_reg.record_event(record.run_id, err_ev)
+            stream_reg.mark_finished(record.run_id, status="error", error=str(exc))
+            yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Run-Id": record.run_id,
+        },
+    )
+
+
+@app.get("/agent/runs/{run_id}")
+def agent_get_run_status(run_id: str) -> dict[str, Any]:
+    """S2-T3：查询指定 run_id 的实时运行状态与事件进度（供断线重连/事件未补发前查询）。"""
+    rec = get_stream_run_registry().get_by_run_id(run_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+    return {"ok": True, **rec.to_status_dict()}
 
 
 @app.get("/agent/hitl/resume")
@@ -470,16 +627,66 @@ def agent_get_task(task_id: str):
     return info.to_dict()
 
 
+class VisionPreviewRequest(BaseModel):
+    """S2-T4：发送带图消息前预览目标视觉模型供应商、授权状态与费用估算。"""
+
+    attachment_ids: list[str] = Field(default_factory=list)
+    owner_id: str | None = None
+    preferred_profile: str | None = None
+    image_outbound_authorized: bool = False
+    image_grant_id: str | None = None
+    budget_cny: float | None = Field(default=None, ge=0.0)
+
+
+@app.post("/agent/vision-preview")
+def agent_vision_preview(body: VisionPreviewRequest) -> dict[str, Any]:
+    """S2-T4：在发送图片前返回目标供应商、授权结果、预估费用（未知显式标「未知」）与替代选项。"""
+    from app.multimodal.contracts import get_attachment_registry
+    from app.multimodal.vision_router import select_vision_profile
+
+    s = get_settings()
+    owner = (body.owner_id or "local").strip() or "local"
+    reg = get_attachment_registry()
+    refs = []
+    try:
+        for idx, aid in enumerate(body.attachment_ids or []):
+            clean_id = str(aid or "").strip()
+            if not clean_id:
+                continue
+            meta = reg.get(clean_id, owner_id=owner)
+            refs.append(meta.to_ref(order=idx))
+    except AttachmentAccessError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    decision = select_vision_profile(
+        refs,
+        preferred_profile=body.preferred_profile,
+        image_authorized=bool(body.image_outbound_authorized),
+        grant_id=body.image_grant_id,
+        budget_cny=body.budget_cny,
+        settings=s,
+    )
+    return {"ok": True, **decision.to_dict()}
+
+
 @app.post("/agent/run", response_model=AgentRunResponse)
 def agent_run(body: AgentRunRequest) -> AgentRunResponse:
-    """Run Manus once (sync)；可带 thread_id/session_id 续跑；可选 ``difficulty``（写错返回 400）。"""
+    """Run Manus once (sync)；支持纯文本/纯图/图文多图顺序，可选 ``difficulty``（写错返回 400）。"""
     tid = body.thread_id or body.session_id
-    result = run_manus(
-        body.message,
-        max_steps=body.max_steps,
-        thread_id=tid,
-        difficulty=_checked_difficulty(body.difficulty),
-    )
+    owner = (body.owner_id or "local").strip() or "local"
+    try:
+        result = run_manus(
+            body.message,
+            max_steps=body.max_steps,
+            thread_id=tid,
+            difficulty=_checked_difficulty(body.difficulty),
+            attachment_ids=body.attachment_ids,
+            owner_id=owner,
+        )
+    except MultimodalInputError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except AttachmentAccessError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     out_tid = result.get("thread_id")
     out_task = result.get("task_id") or out_tid
     return AgentRunResponse(
@@ -494,6 +701,8 @@ def agent_run(body: AgentRunRequest) -> AgentRunResponse:
         session_id=out_tid,
         thread_id=out_tid,
         task_id=out_task,
+        run_id=str(result.get("run_id") or ""),
+        attachment_ids=list(result.get("attachment_ids") or []),
     )
 
 

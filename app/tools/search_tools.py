@@ -11,6 +11,9 @@
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass
+
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
@@ -28,18 +31,31 @@ from app.search.reconcile import (
     snapshot_workspace_files,
 )
 from app.search.scope import normalize_search_mode
+from app.tools.path_sandbox import get_workspace_root
 
-# 进程内懒缓存：避免每轮工具调用都重切块 / 重 embed
+
+@dataclass
+class _SearchCacheEntry:
+    """单个工作区配置键对应的混合索引与对账快照缓存。"""
+
+    index: HybridIndex
+    snapshot: dict[str, FileFingerprint] | None = None
+
+
+# 进程内按有效工作区根分槽的线程安全缓存（支持 S3-T1 并发隔离任务互不踩踏）
+_cache_lock = threading.RLock()
+_cache_slots: dict[tuple, _SearchCacheEntry] = {}
+# 兼容旧测试可能直接读取模块级符号
 _cached: HybridIndex | None = None
 _cached_key: tuple | None = None
-# IDX-RECONCILE：与 _cached 对应的文件指纹基线（None=尚无基线）
 _cached_snapshot: dict[str, FileFingerprint] | None = None
 
 
 def _cache_key(settings: Settings) -> tuple:
-    """缓存键：任一影响「扫什么 / 怎么切 / 怎么嵌」的配置变了就失效。"""
+    """缓存键：绑定当前生效的实际工作区根（含 S3-T1 隔离根），避免并发任务互串。"""
+    effective_root = str(get_workspace_root(settings))
     return (
-        settings.workspace_root,
+        effective_root,
         normalize_search_mode(settings),
         settings.search_corpus_dir,
         settings.search_ignore_dirs,
@@ -59,11 +75,13 @@ def _cache_key(settings: Settings) -> tuple:
 
 
 def clear_search_index_cache() -> None:
-    """测试或源码变更后清空进程内索引缓存（含对账快照基线）。"""
+    """测试或源码变更后清空进程内全部索引缓存槽（含对账快照基线）。"""
     global _cached, _cached_key, _cached_snapshot
-    _cached = None
-    _cached_key = None
-    _cached_snapshot = None
+    with _cache_lock:
+        _cache_slots.clear()
+        _cached = None
+        _cached_key = None
+        _cached_snapshot = None
 
 
 def _reconcile_enabled(settings: Settings) -> bool:
@@ -87,12 +105,15 @@ def _full_rebuild(settings: Settings, emb: Embedder, key: tuple) -> HybridIndex:
     """全量重建索引：先拍快照再建（建索引期间的外部改动留给下次对账），清空脏集并同步 PG。"""
     global _cached, _cached_key, _cached_snapshot
     snapshot = _snapshot_or_none(settings)
-    _cached = build_hybrid_index(settings=settings, embedder=emb)
-    _cached_key = key
-    _cached_snapshot = snapshot
-    take_dirty()  # 全量重建后脏标无意义
-    _maybe_sync_cached_to_pg(_cached, settings)
-    return _cached
+    idx = build_hybrid_index(settings=settings, embedder=emb)
+    take_dirty()  # 全量重建后清空当前工作区根的脏标
+    _maybe_sync_cached_to_pg(idx, settings)
+    with _cache_lock:
+        _cache_slots[key] = _SearchCacheEntry(index=idx, snapshot=snapshot)
+        _cached = idx
+        _cached_key = key
+        _cached_snapshot = snapshot
+    return idx
 
 
 def get_or_build_hybrid_index(
@@ -102,19 +123,22 @@ def get_or_build_hybrid_index(
     embedder: Embedder | None = None,
 ) -> HybridIndex:
     """
-    懒建 hybrid 索引。
+    懒建 hybrid 索引（按生效工作区根隔离缓存，支持多任务并发检索互不干扰）。
 
     - ``rebuild=True`` 或缓存未命中：全量建索引，记录文件指纹基线，并清空脏集。
     - 缓存命中：合并两路变化后一次 ``refresh_hybrid_for_paths``——
       写工具登记的脏 path（``SEARCH_INCREMENTAL``），以及对账比出的外部增删改
       （``SEARCH_RECONCILE_ENABLED``）。刷新成功更新基线；失败降级全量重建。
     """
-    global _cached, _cached_snapshot
+    global _cached, _cached_key, _cached_snapshot
     s = settings or get_settings()
     key = _cache_key(s)
     emb = embedder or get_embedder(s)
 
-    if rebuild or _cached is None or _cached_key != key:
+    with _cache_lock:
+        entry = _cache_slots.get(key)
+
+    if rebuild or entry is None:
         return _full_rebuild(s, emb, key)
 
     written: frozenset[str] = frozenset()
@@ -124,25 +148,30 @@ def get_or_build_hybrid_index(
     external: frozenset[str] = frozenset()
     new_snapshot = _snapshot_or_none(s)
     if new_snapshot is not None:
-        if _cached_snapshot is None:
-            # 首次开对账（如运行中打开开关）：只建立基线，不追溯此前的改动
-            _cached_snapshot = new_snapshot
+        if entry.snapshot is None:
+            entry.snapshot = new_snapshot
         else:
-            external = diff_snapshots(_cached_snapshot, new_snapshot).changed
+            external = diff_snapshots(entry.snapshot, new_snapshot).changed
 
     paths = written | external
     if not paths:
-        return _cached
+        return entry.index
     try:
-        # 成功时 refresh 内部已 maybe_sync_dirty_paths_to_pg（V4）
-        _cached = refresh_hybrid_for_paths(_cached, sorted(paths), settings=s, embedder=emb)
-        if new_snapshot is not None:
-            _cached_snapshot = new_snapshot
+        updated = refresh_hybrid_for_paths(
+            entry.index, sorted(paths), settings=s, embedder=emb
+        )
+        with _cache_lock:
+            entry.index = updated
+            if new_snapshot is not None:
+                entry.snapshot = new_snapshot
+            _cached = updated
+            _cached_key = key
+            _cached_snapshot = entry.snapshot
+        return updated
     except Exception:
         # 增量失败：写工具脏标加回并降级全量重建 + 全表写 PG
         mark_dirty(written)
-        _full_rebuild(s, emb, key)
-    return _cached
+        return _full_rebuild(s, emb, key)
 
 
 def _maybe_sync_cached_to_pg(index: HybridIndex, settings: Settings) -> None:

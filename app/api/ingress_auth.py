@@ -32,9 +32,14 @@ def extract_ingress_key(request: Request) -> str:
 
 
 def path_requires_ingress_key(path: str) -> bool:
-    """是否属于需密钥保护的 Agent API 前缀。"""
+    """是否属于需密钥保护的 Agent / 附件 API 前缀。"""
     p = path or ""
-    return p == "/agent" or p.startswith("/agent/")
+    return (
+        p == "/agent"
+        or p.startswith("/agent/")
+        or p == "/attachments"
+        or p.startswith("/attachments/")
+    )
 
 
 class IngressApiKeyMiddleware(BaseHTTPMiddleware):

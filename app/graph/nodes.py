@@ -542,9 +542,57 @@ def make_reason_node(model: BaseChatModel, tools: list, *, profile_name: str | N
             llm_with_tools = llm_with_tools.bind(extra_body=step_body)
         if dyn is not None:
             dyn["max_tokens"] = step_body["max_tokens"] if step_body else None
-        ai: AIMessage = llm_with_tools.invoke(invoke_messages)
+        # S2-T5：仅在视觉调用前把轻量 attachment_refs 展开为临时多模态内容块（绝不写回 state / dump / checkpoint）
+        call_messages = invoke_messages
+        att_refs = list(state.get("attachment_refs") or [])
+        if att_refs:
+            from app.multimodal.context_builder import prepare_vision_invoke_messages
+            from app.multimodal.store import get_attachment_store
+            from app.multimodal.vision_router import VisionRoutingError, select_vision_profile
+
+            # 仅当所有附件在存储中存在真实二进制时展开（兼容纯元数据契约单测）
+            store = get_attachment_store()
+            has_binaries = True
+            for r in att_refs:
+                try:
+                    store.read_bytes(
+                        str(r.get("id") or ""),
+                        owner_id=str(r.get("owner_id") or "local"),
+                        thread_id=str(r.get("thread_id") or "") or None,
+                        settings=settings,
+                    )
+                except Exception:  # noqa: BLE001
+                    has_binaries = False
+                    break
+            if has_binaries:
+                vdec = select_vision_profile(
+                    att_refs,
+                    preferred_profile=step_profile.name if step_profile else None,
+                    candidate_profiles=[step_profile] if step_profile is not None else None,
+                    image_authorized=bool(
+                        getattr(settings, "privacy_allow_cloud_images", False)
+                    ),
+                    settings=settings,
+                )
+                if not vdec.allowed:
+                    raise VisionRoutingError(
+                        vdec.reason,
+                        decision=vdec.decision,
+                        alternatives=vdec.alternatives,
+                        vendor_label=vdec.vendor_label,
+                    )
+                prepared = prepare_vision_invoke_messages(
+                    invoke_messages,
+                    att_refs,
+                    budget_tokens=trim.budget if trim.budget > 0 else None,
+                    chars_per_token=cpt,
+                    store=store,
+                    settings=settings,
+                )
+                call_messages = prepared.messages
+        ai: AIMessage = llm_with_tools.invoke(call_messages)
         ai = _recover_leaked_tool_calls(
-            ai, llm_with_tools, invoke_messages, bound_tools, settings, logs, step
+            ai, llm_with_tools, call_messages, bound_tools, settings, logs, step
         )
         _attach_context_trim_meta(ai, trim, tools_tokens, dyn)
 

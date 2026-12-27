@@ -27,6 +27,18 @@ from app.hitl.unified_policy import (
 from app.tools.fs_tools import _SKIP_DIR_NAMES
 from app.tools.fs_write import write_text_safe
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+from app.workspaces import (
+    BaselineError,
+    BaselineMode,
+    apply_workspace_changes,
+    build_workspace_diff,
+    execute_workspace_gc,
+    export_patch_bundle,
+    get_workspace_manager,
+    preview_workspace_gc,
+    reject_workspace_changes,
+    revert_apply_batch,
+)
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -300,3 +312,184 @@ def workspace_shell(
         "events": [e.to_dict() for e in result.events],
         "policy_source": result.policy_source,
     }
+
+
+# ---------------------------------------------------------------------------
+# S3-T0 ～ T4：受管隔离工作区、基线差异审查、分批应用/撤销与 GC 生命周期 API
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceRunCreatePost(BaseModel):
+    """创建隔离任务工作区及不可变基线请求。"""
+
+    run_id: str | None = Field(default=None)
+    owner_id: str = Field(default="default")
+    thread_id: str = Field(default="")
+    baseline_mode: str = Field(
+        default=BaselineMode.WORKING_SNAPSHOT.value,
+        description="committed_only 或 working_snapshot",
+    )
+    prefer_worktree: bool | None = Field(default=None)
+    include_untracked: bool = Field(default=True)
+    ttl_sec: float | None = Field(default=None, ge=0)
+
+
+class WorkspaceSelectionPost(BaseModel):
+    """按文件选择子集执行导出或应用。"""
+
+    selected_paths: list[str] | None = Field(default=None)
+
+
+class WorkspaceRevertPost(BaseModel):
+    """撤销指定分批应用批次请求。"""
+
+    batch_id: str = Field(..., min_length=1)
+
+
+class WorkspaceGcRunPost(BaseModel):
+    """按预览清单执行安全清理请求。"""
+
+    only_ids: list[str] | None = Field(default=None)
+
+
+@router.post("/runs")
+def workspace_create_run(body: WorkspaceRunCreatePost) -> dict[str, Any]:
+    """为指定任务建立不可变基线并创建独立隔离工作区（worktree 或副本）。"""
+    settings = get_settings()
+    root = get_workspace_root(settings)
+    mgr = get_workspace_manager(settings)
+    try:
+        rec = mgr.create_run_workspace(
+            root,
+            run_id=body.run_id,
+            owner_id=body.owner_id,
+            thread_id=body.thread_id,
+            baseline_mode=body.baseline_mode,
+            prefer_worktree=body.prefer_worktree,
+            include_untracked=body.include_untracked,
+            ttl_sec=body.ttl_sec,
+            settings=settings,
+        )
+    except (BaselineError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "workspace": rec.to_dict()}
+
+
+@router.get("/runs")
+def workspace_list_runs(include_cleaned: bool = Query(default=False)) -> dict[str, Any]:
+    """列举所有受管隔离工作区副本（支持异常退出后恢复展示）。"""
+    mgr = get_workspace_manager(get_settings())
+    mgr.recover_workspaces()
+    return {
+        "ok": True,
+        "workspaces": [r.to_dict() for r in mgr.list_records(include_cleaned=include_cleaned)],
+    }
+
+
+@router.get("/runs/{workspace_id}")
+def workspace_get_run(workspace_id: str) -> dict[str, Any]:
+    """查询单个受管隔离工作区元数据。"""
+    mgr = get_workspace_manager(get_settings())
+    rec = mgr.get(workspace_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"unknown workspace_id: {workspace_id}")
+    return {"ok": True, "workspace": rec.to_dict()}
+
+
+@router.get("/runs/{workspace_id}/diff")
+def workspace_run_diff(workspace_id: str) -> dict[str, Any]:
+    """生成该任务隔离工作区相对其不可变基线的按文件差异报告（含验证状态）。"""
+    settings = get_settings()
+    mgr = get_workspace_manager(settings)
+    try:
+        report = build_workspace_diff(mgr, workspace_id, settings=settings)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "diff": report.to_dict()}
+
+
+@router.post("/runs/{workspace_id}/export")
+def workspace_run_export(
+    workspace_id: str,
+    body: WorkspaceSelectionPost,
+) -> dict[str, Any]:
+    """导出选中文件变更的可重放补丁包。"""
+    settings = get_settings()
+    mgr = get_workspace_manager(settings)
+    try:
+        bundle = export_patch_bundle(
+            mgr,
+            workspace_id,
+            selected_paths=body.selected_paths,
+            settings=settings,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "bundle": bundle.to_dict()}
+
+
+@router.post("/runs/{workspace_id}/apply")
+def workspace_run_apply(
+    workspace_id: str,
+    body: WorkspaceSelectionPost,
+) -> dict[str, Any]:
+    """按文件选择将任务变更应用回主工作区；检测到三方冲突时返回 409 并中止写入。"""
+    settings = get_settings()
+    mgr = get_workspace_manager(settings)
+    try:
+        res = apply_workspace_changes(
+            mgr,
+            workspace_id,
+            selected_paths=body.selected_paths,
+            settings=settings,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if res.status == "conflict":
+        raise HTTPException(status_code=409, detail=res.to_dict())
+    return res.to_dict()
+
+
+@router.post("/runs/{workspace_id}/reject")
+def workspace_run_reject(workspace_id: str) -> dict[str, Any]:
+    """拒绝任务变更（零修改主工作区）。"""
+    mgr = get_workspace_manager(get_settings())
+    try:
+        reject_workspace_changes(mgr, workspace_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "workspace_id": workspace_id, "review_status": "rejected"}
+
+
+@router.post("/runs/{workspace_id}/revert")
+def workspace_run_revert(
+    workspace_id: str,
+    body: WorkspaceRevertPost,
+) -> dict[str, Any]:
+    """安全撤销指定应用批次；若用户随后手改了目标文件则返回 409 冲突并保留用户手改。"""
+    settings = get_settings()
+    mgr = get_workspace_manager(settings)
+    if mgr.get(workspace_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown workspace_id: {workspace_id}")
+    res = revert_apply_batch(mgr, body.batch_id, settings=settings)
+    if res.status == "not_found":
+        raise HTTPException(status_code=404, detail=res.reason)
+    if res.status == "conflict":
+        raise HTTPException(status_code=409, detail=res.to_dict())
+    return res.to_dict()
+
+
+@router.get("/gc/preview")
+def workspace_gc_preview() -> dict[str, Any]:
+    """预览受管工作区副本清理清单（不删除任何目录，展示保留原因与未知目录）。"""
+    mgr = get_workspace_manager(get_settings())
+    report = preview_workspace_gc(mgr)
+    return {"ok": True, "gc": report.to_dict()}
+
+
+@router.post("/gc/run")
+def workspace_gc_run(body: WorkspaceGcRunPost) -> dict[str, Any]:
+    """按预览规则清理已过期且无保护标记的受管副本（绝不触碰未知目录）。"""
+    mgr = get_workspace_manager(get_settings())
+    report = execute_workspace_gc(mgr, only_ids=body.only_ids)
+    return {"ok": True, "gc": report.to_dict()}

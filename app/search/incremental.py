@@ -26,7 +26,12 @@ from app.search.scope import (
     path_has_ignored_dir,
     search_glob_patterns,
 )
-from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+from app.tools.path_sandbox import (
+    PathSandboxError,
+    get_scoped_workspace_root,
+    get_workspace_root,
+    resolve_safe,
+)
 
 
 def normalize_index_path(path: str) -> str:
@@ -90,33 +95,48 @@ class DirtyPathSet:
             return len(self._paths)
 
 
-# 进程单例：写工具 mark、搜入口 take（P3 挂接）
+# 进程单例：未绑定隔离根时使用全局 _DIRTY；S3-T1 隔离任务各自独立槽位避免并发互清
 _DIRTY = DirtyPathSet()
+_SCOPED_DIRTY_LOCK = threading.Lock()
+_SCOPED_DIRTY: dict[str, DirtyPathSet] = {}
 
 
 def get_dirty_path_set() -> DirtyPathSet:
-    """返回进程内脏路径登记表。"""
-    return _DIRTY
+    """返回当前生效工作区对应的脏路径登记表（隔离任务各自独立）。"""
+    scoped = get_scoped_workspace_root()
+    if scoped is None:
+        return _DIRTY
+    key = str(scoped)
+    with _SCOPED_DIRTY_LOCK:
+        ds = _SCOPED_DIRTY.get(key)
+        if ds is None:
+            ds = DirtyPathSet()
+            _SCOPED_DIRTY[key] = ds
+        return ds
 
 
 def mark_dirty(paths: Sequence[str] | str) -> None:
-    """便捷：向进程脏集登记路径。"""
-    _DIRTY.mark(paths)
+    """便捷：向当前工作区脏集登记路径。"""
+    get_dirty_path_set().mark(paths)
 
 
 def take_dirty() -> frozenset[str]:
-    """便捷：取出并清空进程脏集。"""
-    return _DIRTY.take()
+    """便捷：取出并清空当前工作区脏集。"""
+    return get_dirty_path_set().take()
 
 
 def peek_dirty() -> frozenset[str]:
-    """便捷：只读查看进程脏集。"""
-    return _DIRTY.peek()
+    """便捷：只读查看当前工作区脏集。"""
+    return get_dirty_path_set().peek()
 
 
 def clear_dirty() -> None:
-    """便捷：清空进程脏集（单测 teardown 常用）。"""
+    """便捷：清空默认及所有隔离槽脏集（单测 teardown 常用）。"""
     _DIRTY.clear()
+    with _SCOPED_DIRTY_LOCK:
+        for ds in _SCOPED_DIRTY.values():
+            ds.clear()
+        _SCOPED_DIRTY.clear()
 
 
 def _scan_root(settings: Settings, workspace: Path) -> Path:

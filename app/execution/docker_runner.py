@@ -194,6 +194,9 @@ def prepare_isolated_workspace_copy(
         target_dir.mkdir(parents=True, exist_ok=True)
 
         for fname in filenames:
+            # S3-T1：禁止拷贝 worktree 的 .git 指针文件（防止泄露/共享宿主 Git 管理目录）
+            if fname == ".git":
+                continue
             src_file = cur_path / fname
             if is_path_blocked_for_channel(src_file, PrivacyChannel.INDEX, settings=s):
                 continue

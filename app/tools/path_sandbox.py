@@ -6,9 +6,17 @@
 
 from __future__ import annotations
 
+import contextvars
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.config import Settings, get_settings
+
+# S3-T1（WS-RUN）：每任务隔离工作区根作用域（线程/协程安全）
+_SCOPED_WORKSPACE_ROOT: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "scoped_workspace_root", default=None
+)
 
 # 默认敏感目录名（路径段匹配，大小写不敏感）
 _DEFAULT_DENY_DIR_NAMES: frozenset[str] = frozenset(
@@ -37,15 +45,41 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def get_scoped_workspace_root() -> Path | None:
+    """返回当前上下文绑定的任务隔离工作区根；未绑定时返回 None。"""
+    return _SCOPED_WORKSPACE_ROOT.get()
+
+
+@contextmanager
+def scoped_workspace_root(root: Path | str) -> Iterator[Path]:
+    """
+    将当前执行上下文（线程/协程）的工作区根绑定到隔离目录。
+
+    退出上下文时自动还原原值；工具、检索索引、路径锁与执行器均通过
+    ``get_workspace_root`` 自动感知该隔离根。
+    """
+    resolved = Path(root).resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    token = _SCOPED_WORKSPACE_ROOT.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _SCOPED_WORKSPACE_ROOT.reset(token)
+
+
 def get_workspace_root(settings: Settings | None = None) -> Path:
     """
-    解析配置中的 workspace_root 为绝对路径，并确保目录存在。
+    解析工作区根目录为绝对路径，并确保目录存在。
 
-    - 空：回退 ``artifacts/agent_workspace``（相对仓库根）
-    - ``.`` / ``./``：仓库根（显式指定时仍可用）
-    - 其它相对路径：相对仓库根拼接
-    - 绝对路径：直接使用
+    优先级：
+    1. 若当前上下文通过 ``scoped_workspace_root`` 绑定了任务隔离根，优先返回该隔离根；
+    2. 否则按配置 ``workspace_root`` 解析（空→``artifacts/agent_workspace``，``.``→仓库根，
+       其他相对路径→相对仓库根拼接，绝对路径→直接使用）。
     """
+    scoped = _SCOPED_WORKSPACE_ROOT.get()
+    if scoped is not None:
+        scoped.mkdir(parents=True, exist_ok=True)
+        return scoped
     s = settings or get_settings()
     raw = (s.workspace_root or "").strip() or "artifacts/agent_workspace"
     p = Path(raw)

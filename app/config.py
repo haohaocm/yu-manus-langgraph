@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 @dataclass(frozen=True)
 class ModelProfile:
-    """单个模型的连接与推理配置档案（不可变，供工厂与后续路由按名取用）。"""
+    """单个模型的连接、推理与视觉能力配置档案（不可变，供工厂与路由按名取用）。"""
 
     name: str
     base_url: str
@@ -19,6 +19,12 @@ class ModelProfile:
     max_output_tokens: int = 0
     # 思考开关的请求字段风格：bailian=extra_body.enable_thinking；deepseek=extra_body.thinking.type
     thinking_style: str = "bailian"
+    # S2-T4 IMG-ROUTE：视觉能力、支持格式、单次最大图数、单图价格与供应商展示名
+    supports_vision: bool = False
+    supported_image_formats: tuple[str, ...] = ()
+    max_images_per_request: int = 0
+    image_price_per_image_cny: float | None = None
+    vendor_label: str = ""
 
 
 class Settings(BaseSettings):
@@ -336,6 +342,34 @@ class Settings(BaseSettings):
     cred_source_allowlist: str = ""
     cred_source_blocklist: str = ""
 
+    # S2-T0～T6 多模态图片配置（支持功能开关独立回滚，首版仅收静态本地图片）
+    multimodal_upload_enabled: bool = True
+    multimodal_vision_routing_enabled: bool = True
+    multimodal_max_images_per_turn: int = 4
+    multimodal_max_image_bytes: int = 8 * 1024 * 1024
+    multimodal_max_total_bytes: int = 20 * 1024 * 1024
+    multimodal_max_pixels: int = 25_000_000
+    multimodal_max_dimension: int = 8192
+    multimodal_model_max_side: int = 1600
+    multimodal_draft_ttl_sec: int = 3600
+    multimodal_bound_ttl_sec: int = 86400
+    multimodal_storage_dir: str = "artifacts/private_attachments"
+    multimodal_max_drafts_per_owner: int = 32
+    # S2-T4 视觉模型档案能力声明（默认保守；按实测或本地视觉服务配置）
+    cloud_supports_vision: bool = True
+    cloud_vision_max_images: int = 8
+    cloud_vision_price_per_image_cny: float | None = None
+    local_supports_vision: bool = False
+    local_vision_max_images: int = 4
+    local_vision_price_per_image_cny: float | None = 0.0
+    deepseek_supports_vision: bool = False
+
+    # S3-T0～T4 工作区隔离与变更审查配置
+    workspace_isolation_enabled: bool = True
+    workspace_storage_dir: str = "artifacts/workspaces"
+    workspace_prefer_git_worktree: bool = True
+    workspace_default_ttl_sec: int = 7 * 24 * 3600
+
     # ERR-1：工具契约失败摘要回喂（默认开；false 则不写 last_tool_errors / 不拼块）
     tool_failure_feedback_enabled: bool = True
 
@@ -362,6 +396,7 @@ def resolve_model_profile(
     s = settings or get_settings()
     name = (profile if profile is not None else s.llm_profile).strip().lower()
     if name == "cloud":
+        cloud_vis = bool(getattr(s, "cloud_supports_vision", True))
         return ModelProfile(
             name="cloud",
             base_url=s.openai_base_url,
@@ -370,8 +405,14 @@ def resolve_model_profile(
             enable_thinking=s.llm_enable_thinking,
             context_window=int(s.model_context_window) or int(s.cloud_context_window),
             max_output_tokens=int(s.llm_max_output_tokens),
+            supports_vision=cloud_vis,
+            supported_image_formats=("image/png", "image/jpeg", "image/webp") if cloud_vis else (),
+            max_images_per_request=int(getattr(s, "cloud_vision_max_images", 8)) if cloud_vis else 0,
+            image_price_per_image_cny=getattr(s, "cloud_vision_price_per_image_cny", None),
+            vendor_label="阿里云百炼（云端）",
         )
     if name == "local":
+        local_vis = bool(getattr(s, "local_supports_vision", False))
         return ModelProfile(
             name="local",
             base_url=s.local_openai_base_url,
@@ -380,8 +421,14 @@ def resolve_model_profile(
             enable_thinking=None,
             context_window=int(s.local_context_window),
             max_output_tokens=int(s.local_max_output_tokens),
+            supports_vision=local_vis,
+            supported_image_formats=("image/png", "image/jpeg", "image/webp") if local_vis else (),
+            max_images_per_request=int(getattr(s, "local_vision_max_images", 4)) if local_vis else 0,
+            image_price_per_image_cny=getattr(s, "local_vision_price_per_image_cny", 0.0) if local_vis else None,
+            vendor_label="本机/实验室 vLLM（本地）",
         )
     if name in ("deepseek", "deepseek_pro"):
+        ds_vis = bool(getattr(s, "deepseek_supports_vision", False))
         return ModelProfile(
             name=name,
             base_url=s.deepseek_base_url,
@@ -391,6 +438,11 @@ def resolve_model_profile(
             context_window=int(s.deepseek_context_window),
             max_output_tokens=int(s.deepseek_max_output_tokens),
             thinking_style="deepseek",
+            supports_vision=ds_vis,
+            supported_image_formats=("image/png", "image/jpeg", "image/webp") if ds_vis else (),
+            max_images_per_request=4 if ds_vis else 0,
+            image_price_per_image_cny=None,
+            vendor_label="DeepSeek（云端）",
         )
     raise ValueError(
         f"unknown llm profile: {name!r} (expected cloud / local / deepseek / deepseek_pro)"

@@ -43,8 +43,13 @@ def message_content_text(content: object) -> str:
             if isinstance(block, str):
                 parts.append(block)
             elif isinstance(block, dict):
-                text = block.get("text")
-                parts.append(text if isinstance(text, str) else str(block))
+                btype = str(block.get("type") or "").lower()
+                if btype in ("image_url", "image", "input_image"):
+                    # S2-T5：禁止把 data:image/...;base64,... 当文本展开进估算或日志
+                    parts.append("[image]")
+                else:
+                    text = block.get("text")
+                    parts.append(text if isinstance(text, str) else str(block))
             else:
                 parts.append(str(block))
         return "\n".join(parts)

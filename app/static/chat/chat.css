@@ -330,3 +330,117 @@ body {
   #sidebar { display: none; }
   #app { grid-template-columns: 1fr; }
 }
+
+/* S2-T1 IMG-UI：多模态图片附件条、拖放高亮、缩略图与状态提示 */
+.composer-card.drag-over {
+  outline: 2px dashed var(--accent, #2563eb);
+  outline-offset: -3px;
+  background: rgba(37, 99, 235, 0.04);
+}
+.attachment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.45rem 0.55rem 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.attachment-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.42rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel, #fff);
+  font-size: 0.74rem;
+  max-width: 210px;
+}
+.attachment-item.error {
+  border-color: #dc2626;
+  background: #fef2f2;
+}
+.attachment-order {
+  font-weight: 600;
+  color: var(--accent, #2563eb);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+}
+.attachment-thumb {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #f3f4f6;
+  flex-shrink: 0;
+}
+.attachment-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.1rem;
+}
+.attachment-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 105px;
+}
+.attachment-state {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.attachment-item.error .attachment-state {
+  color: #b91c1c;
+}
+.attachment-hint {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.73rem;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.attachment-hint.warn {
+  color: #b45309;
+  background: #fffbeb;
+}
+.attachment-hint.err {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+/* S3 变更审查抽屉 */
+.review-panel {
+  border-bottom: 1px solid var(--border);
+  padding: 0.45rem 0.6rem;
+  background: var(--panel-bg, #fafafa);
+  font-size: 0.78rem;
+}
+.review-head {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.review-select {
+  flex: 1 1 120px;
+  min-width: 100px;
+  font-size: 0.76rem;
+  padding: 0.2rem 0.35rem;
+}
+.review-status {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+.review-files {
+  margin-top: 0.35rem;
+  max-height: 150px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.review-file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}

@@ -51,6 +51,7 @@ SHORT_TERM_KEYS: frozenset[str] = frozenset(
         "task_type",
         "task_type_reason",
         "task_type_source",
+        "attachment_refs",
     }
 )
 
@@ -101,4 +102,5 @@ def short_term_reset_values(*, run_id: str = "") -> dict[str, Any]:
         "task_type": "general",
         "task_type_reason": "",
         "task_type_source": "",
+        "attachment_refs": [],
     }

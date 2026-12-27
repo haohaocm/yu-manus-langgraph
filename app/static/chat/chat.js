@@ -67,8 +67,37 @@
     termCwd: document.getElementById("termCwd"),
     termCmd: document.getElementById("termCmd"),
     btnTermRun: document.getElementById("btnTermRun"),
+    composerCard: document.getElementById("composerCard"),
+    attachmentBar: document.getElementById("attachmentBar"),
+    attachmentHint: document.getElementById("attachmentHint"),
+    imageFileInput: document.getElementById("imageFileInput"),
+    btnAddImage: document.getElementById("btnAddImage"),
+    btnReuseLastImage: document.getElementById("btnReuseLastImage"),
   };
 
+  const OWNER_KEY = "yu_manus_session_owner_v1";
+  let sessionOwnerId = localStorage.getItem(OWNER_KEY);
+  if (!sessionOwnerId) {
+    sessionOwnerId =
+      "web_" +
+      (window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + "_" + Math.random().toString(16).slice(2));
+    localStorage.setItem(OWNER_KEY, sessionOwnerId);
+  }
+
+  const imgConfig = {
+    upload_enabled: true,
+    max_images_per_turn: 4,
+    max_image_bytes: 8 * 1024 * 1024,
+    max_total_bytes: 20 * 1024 * 1024,
+    allowed_mime_types: ["image/png", "image/jpeg", "image/webp"],
+  };
+  /** 待发送草稿图片列表（按添加次序排列） */
+  let pendingAttachments = [];
+  let attSeq = 0;
+  let sendingLock = false;
+  let streamAbort = null;
   let es = null;
   let currentRunId = "";
   /** 是否为可续聊的真实 thread_id（排除空串与占位符）。 */
@@ -439,15 +468,35 @@
       } catch (_) {}
       es = null;
     }
+    if (streamAbort) {
+      try {
+        streamAbort.abort();
+      } catch (_) {}
+      streamAbort = null;
+    }
+  }
+
+  function hasUploadingAttachments() {
+    return pendingAttachments.some((item) => item.status === "uploading");
+  }
+
+  function hasErrorAttachments() {
+    return pendingAttachments.some((item) => item.status === "error");
+  }
+
+  function syncSendButtonState() {
+    const blocked = running || sendingLock || hasUploadingAttachments();
+    if (el.btnSend) el.btnSend.disabled = blocked;
   }
 
   /**
-   * 切换运行态：发送按钮随运行禁用，停止按钮相反。
+   * 切换运行态：发送按钮随运行或图片上传禁用，停止按钮相反。
    * 输入框不锁，运行中可先打草稿；sendMessage 遇 running 直接返回且不清空输入。
    */
   function setRunning(on) {
     running = on;
     el.btnSend.disabled = on;
+    if (!on) syncSendButtonState();
     el.btnStop.disabled = !on;
     el.input.placeholder = on ? INPUT_PLACEHOLDER_RUNNING : INPUT_PLACEHOLDER_IDLE;
   }
@@ -610,19 +659,441 @@
     };
   }
 
+  function setAttachmentHint(msg, level) {
+    if (!el.attachmentHint) return;
+    if (!msg) {
+      el.attachmentHint.hidden = true;
+      el.attachmentHint.textContent = "";
+      el.attachmentHint.className = "attachment-hint";
+      return;
+    }
+    el.attachmentHint.hidden = false;
+    el.attachmentHint.textContent = msg;
+    el.attachmentHint.className = "attachment-hint" + (level ? " " + level : "");
+  }
+
+  function renderAttachments() {
+    if (!el.attachmentBar) return;
+    if (!pendingAttachments.length) {
+      el.attachmentBar.hidden = true;
+      el.attachmentBar.innerHTML = "";
+      syncSendButtonState();
+      return;
+    }
+    el.attachmentBar.hidden = false;
+    el.attachmentBar.innerHTML = "";
+    pendingAttachments.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = "attachment-item" + (item.status === "error" ? " error" : "");
+      card.dataset.localId = item.localId;
+
+      const orderBadge = document.createElement("span");
+      orderBadge.className = "attachment-order";
+      orderBadge.textContent = "#" + (idx + 1);
+      card.appendChild(orderBadge);
+
+      if (item.previewUrl) {
+        const img = document.createElement("img");
+        img.className = "attachment-thumb";
+        img.src = item.previewUrl;
+        img.alt = item.name || "图片";
+        card.appendChild(img);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "attachment-meta";
+      const nameEl = document.createElement("span");
+      nameEl.className = "attachment-name";
+      nameEl.textContent = item.name || "image";
+      meta.appendChild(nameEl);
+
+      const st = document.createElement("span");
+      st.className = "attachment-state";
+      if (item.status === "uploading") {
+        st.textContent = "上传中 " + item.progress + "%";
+      } else if (item.status === "ready") {
+        st.textContent = item.reused ? "历史引用" : "已就绪";
+      } else {
+        st.textContent = item.error || "上传失败";
+      }
+      meta.appendChild(st);
+      card.appendChild(meta);
+
+      if (item.status === "error" && item.file) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn ghost tiny";
+        retryBtn.textContent = "重试";
+        retryBtn.onclick = () => uploadAttachmentItem(item);
+        card.appendChild(retryBtn);
+      }
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn ghost tiny";
+      rmBtn.title = "移除图片";
+      rmBtn.textContent = "×";
+      rmBtn.onclick = () => removeAttachment(item.localId);
+      card.appendChild(rmBtn);
+
+      el.attachmentBar.appendChild(card);
+    });
+    syncSendButtonState();
+    refreshVisionPreview();
+  }
+
+  function removeAttachment(localId) {
+    const idx = pendingAttachments.findIndex((x) => x.localId === localId);
+    if (idx < 0) return;
+    const item = pendingAttachments[idx];
+    pendingAttachments.splice(idx, 1);
+    if (item.previewUrl && item.previewUrl.startsWith("blob:")) {
+      try {
+        URL.revokeObjectURL(item.previewUrl);
+      } catch (_) {}
+    }
+    if (item.attachmentId && !item.reused) {
+      fetch("/attachments/" + encodeURIComponent(item.attachmentId), {
+        method: "DELETE",
+        headers: { "X-Session-Owner": sessionOwnerId },
+      }).catch(() => {});
+    }
+    setAttachmentHint("", "");
+    renderAttachments();
+  }
+
+  function uploadAttachmentItem(item) {
+    // 失败重试原地复用同一 localId，绝不复制新条目
+    item.status = "uploading";
+    item.progress = 0;
+    item.error = "";
+    renderAttachments();
+
+    const fd = new FormData();
+    fd.append("file", item.file, item.name || "image.png");
+    fd.append("owner_id", sessionOwnerId);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/attachments", true);
+    xhr.setRequestHeader("X-Session-Owner", sessionOwnerId);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        item.progress = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+        renderAttachments();
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status === 201) {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          item.attachmentId = data.id || (data.attachment && data.attachment.id) || "";
+          item.sizeBytes = data.size_bytes || item.sizeBytes;
+          item.status = "ready";
+          item.progress = 100;
+          item.error = "";
+          setAttachmentHint("", "");
+        } catch (_) {
+          item.status = "error";
+          item.error = "响应解析失败";
+        }
+      } else {
+        let detail = "HTTP " + xhr.status;
+        try {
+          const errData = JSON.parse(xhr.responseText);
+          if (errData && errData.detail) detail = String(errData.detail);
+        } catch (_) {}
+        item.status = "error";
+        item.error = detail;
+        // 上传失败保留输入框文字并提示可重试
+        setAttachmentHint("图片上传失败（已保留文字）：" + detail, "err");
+      }
+      renderAttachments();
+    };
+    xhr.onerror = () => {
+      item.status = "error";
+      item.error = "网络错误";
+      setAttachmentHint("图片上传网络错误，文字已保留，可点重试。", "err");
+      renderAttachments();
+    };
+    xhr.send(fd);
+  }
+
+  function addImageFiles(fileList) {
+    if (!imgConfig.upload_enabled) {
+      setAttachmentHint("图片上传已关闭。", "warn");
+      return;
+    }
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    let totalBytes = pendingAttachments.reduce((s, it) => s + (it.sizeBytes || 0), 0);
+
+    for (const file of files) {
+      if (pendingAttachments.length >= imgConfig.max_images_per_turn) {
+        setAttachmentHint("每轮最多添加 " + imgConfig.max_images_per_turn + " 张图片。", "warn");
+        break;
+      }
+      if (file.type && imgConfig.allowed_mime_types.indexOf(file.type) === -1) {
+        setAttachmentHint("仅支持静态 PNG / JPEG / WebP：" + (file.name || file.type), "err");
+        continue;
+      }
+      if (file.size > imgConfig.max_image_bytes) {
+        setAttachmentHint(
+          "单张图片超过上限（" + Math.round(imgConfig.max_image_bytes / (1024 * 1024)) + " MiB）：" + (file.name || ""),
+          "err"
+        );
+        continue;
+      }
+      if (totalBytes + file.size > imgConfig.max_total_bytes) {
+        setAttachmentHint(
+          "本轮图片总计超过上限（" + Math.round(imgConfig.max_total_bytes / (1024 * 1024)) + " MiB）。",
+          "err"
+        );
+        continue;
+      }
+      totalBytes += file.size;
+      const item = {
+        localId: "att_local_" + ++attSeq,
+        file: file,
+        name: file.name || "pasted_" + attSeq + ".png",
+        sizeBytes: file.size,
+        previewUrl: URL.createObjectURL(file),
+        status: "uploading",
+        progress: 0,
+        attachmentId: "",
+        error: "",
+        reused: false,
+      };
+      pendingAttachments.push(item);
+      uploadAttachmentItem(item);
+    }
+    renderAttachments();
+  }
+
+  async function refreshVisionPreview() {
+    const readyIds = pendingAttachments
+      .filter((x) => x.status === "ready" && x.attachmentId)
+      .map((x) => x.attachmentId);
+    if (!readyIds.length) {
+      if (!hasErrorAttachments()) setAttachmentHint("", "");
+      return;
+    }
+    try {
+      const r = await fetch("/agent/vision-preview", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Owner": sessionOwnerId,
+        },
+        body: JSON.stringify({
+          attachment_ids: readyIds,
+          owner_id: sessionOwnerId,
+        }),
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      const vendor = d.vendor_label || d.profile_name || "未匹配视觉模型";
+      const price = d.price_display || "未知";
+      if (d.allowed) {
+        setAttachmentHint("目标视觉模型：" + vendor + " · 预估费用：" + price, "");
+      } else {
+        setAttachmentHint(
+          "注意（" + vendor + " · 费用：" + price + "）：" + (d.reason || "需外发授权或移除附件"),
+          "warn"
+        );
+      }
+    } catch (_) {}
+  }
+
+  async function refreshThreadHistoryAttachments() {
+    if (!el.btnReuseLastImage) return;
+    if (!isRealThreadId(currentThread)) {
+      el.btnReuseLastImage.hidden = true;
+      return;
+    }
+    try {
+      const q = new URLSearchParams({ thread_id: currentThread, owner_id: sessionOwnerId });
+      const r = await fetch("/attachments?" + q.toString(), {
+        headers: { "X-Session-Owner": sessionOwnerId },
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      const list = d.attachments || [];
+      el.btnReuseLastImage.hidden = list.length === 0;
+      el.btnReuseLastImage.dataset.lastId = list.length ? list[list.length - 1].id : "";
+      el.btnReuseLastImage.dataset.lastName = list.length ? list[list.length - 1].filename || "历史图片" : "";
+    } catch (_) {
+      el.btnReuseLastImage.hidden = true;
+    }
+  }
+
+  function reuseLastThreadImage() {
+    if (!el.btnReuseLastImage) return;
+    const aid = el.btnReuseLastImage.dataset.lastId || "";
+    if (!aid) return;
+    if (pendingAttachments.some((x) => x.attachmentId === aid)) return;
+    if (pendingAttachments.length >= imgConfig.max_images_per_turn) {
+      setAttachmentHint("每轮最多添加 " + imgConfig.max_images_per_turn + " 张图片。", "warn");
+      return;
+    }
+    pendingAttachments.push({
+      localId: "att_reuse_" + ++attSeq,
+      file: null,
+      name: el.btnReuseLastImage.dataset.lastName || "历史图片",
+      sizeBytes: 0,
+      previewUrl:
+        "/attachments/" +
+        encodeURIComponent(aid) +
+        "/content?owner_id=" +
+        encodeURIComponent(sessionOwnerId),
+      status: "ready",
+      progress: 100,
+      attachmentId: aid,
+      error: "",
+      reused: true,
+    });
+    renderAttachments();
+  }
+
+  async function queryRunStatusOnDisconnect(runId) {
+    if (!runId) return;
+    try {
+      const r = await fetch("/agent/runs/" + encodeURIComponent(runId));
+      if (!r.ok) return;
+      const d = await r.json();
+      appendThinkLine(
+        "运行状态查询",
+        "run_id=" + d.run_id + " status=" + d.status + " events=" + d.event_count
+      );
+      if (d.final_answer && turn) {
+        setAnswerText(d.final_answer);
+      }
+    } catch (_) {}
+  }
+
+  async function startPostStream(payload, idemKey) {
+    closeEs();
+    setRunning(true);
+    turn = null;
+    el.devFeed.textContent = "";
+    streamAbort = new AbortController();
+
+    try {
+      const resp = await fetch("/agent/stream", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idemKey,
+          "X-Session-Owner": sessionOwnerId,
+        },
+        body: JSON.stringify(payload),
+        signal: streamAbort.signal,
+      });
+      const headerRunId = resp.headers.get("X-Run-Id") || "";
+      if (headerRunId) currentRunId = headerRunId;
+      if (!resp.ok || !resp.body) {
+        const txt = await resp.text();
+        setStatus("error", "请求失败");
+        appendThinkLine("发送失败", "HTTP " + resp.status + " " + txt.slice(0, 200));
+        finishTurn();
+        setRunning(false);
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += decoder.decode(chunk.value, { stream: true });
+        let sepIdx;
+        while ((sepIdx = buf.indexOf("\n\n")) !== -1) {
+          const frame = buf.slice(0, sepIdx);
+          buf = buf.slice(sepIdx + 2);
+          const lines = frame.split(/\r?\n/);
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const rawJson = line.slice(5).trim();
+            if (!rawJson) continue;
+            let data;
+            try {
+              data = JSON.parse(rawJson);
+            } catch (_) {
+              devLog(rawJson);
+              continue;
+            }
+            onEvent(data);
+          }
+        }
+      }
+      refreshThreadHistoryAttachments();
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (!running) return;
+      setStatus("error", "连接中断");
+      appendThinkLine("SSE 中断", String(err));
+      termLog("[sse] connection interrupted");
+      await queryRunStatusOnDisconnect(currentRunId);
+      finishTurn();
+      setRunning(false);
+    } finally {
+      sendingLock = false;
+      syncSendButtonState();
+    }
+  }
+
   function sendMessage(raw) {
+    if (running) return;
+    if (sendingLock) return;
+    if (hasUploadingAttachments()) {
+      setAttachmentHint("图片上传中，请稍候再发送。", "warn");
+      return;
+    }
+    if (hasErrorAttachments()) {
+      setAttachmentHint("有上传失败的图片，请重试或移除后再发送（文字已保留）。", "err");
+      return;
+    }
     const text = (raw == null ? el.input.value : raw).trim();
-    if (!text || running) return;
+    const readyIds = pendingAttachments
+      .filter((x) => x.status === "ready" && x.attachmentId)
+      .map((x) => x.attachmentId);
+    if (!text && !readyIds.length) return;
+
+    sendingLock = true;
+    syncSendButtonState();
     el.input.value = "";
-    appendUser(text);
-    // 尚无真实 thread 时不写侧栏；等 SSE start 带回 UUID 再 upsert
-    if (isRealThreadId(currentThread)) upsertSession(currentThread, text);
-    const q = new URLSearchParams();
-    q.set("message", text);
-    q.set("max_steps", String(el.maxSteps.value || 12));
-    if (isRealThreadId(currentThread)) q.set("thread_id", currentThread);
+    const displayMsg = text || "[发送了 " + readyIds.length + " 张图片]";
+    appendUser(displayMsg);
+    if (isRealThreadId(currentThread)) upsertSession(currentThread, displayMsg);
+
+    const idemKey =
+      "idem_" +
+      (window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + "_" + Math.random().toString(16).slice(2));
+    const payload = {
+      message: text,
+      attachment_ids: readyIds,
+      owner_id: sessionOwnerId,
+      max_steps: Number(el.maxSteps.value || 12),
+      idempotency_key: idemKey,
+    };
+    if (isRealThreadId(currentThread)) payload.thread_id = currentThread;
+
+    // 清理本轮草稿展示（已发出的附件进入会话绑定，不再发 DELETE）
+    pendingAttachments.forEach((item) => {
+      if (item.previewUrl && item.previewUrl.startsWith("blob:")) {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch (_) {}
+      }
+    });
+    pendingAttachments = [];
+    setAttachmentHint("", "");
+    renderAttachments();
+
     setStatus("running", "运行中");
-    startStream("/agent/stream?" + q.toString());
+    startPostStream(payload, idemKey);
   }
 
   function resumeHitl(decision, note) {
@@ -921,13 +1392,209 @@
     sendMessage();
   });
 
+  // S2-T1：选择、拖放、剪贴板粘贴图片（粘贴纯文本保持原行为不拦截）
+  if (el.btnAddImage && el.imageFileInput) {
+    el.btnAddImage.onclick = () => el.imageFileInput.click();
+    el.imageFileInput.onchange = () => {
+      if (el.imageFileInput.files && el.imageFileInput.files.length) {
+        addImageFiles(el.imageFileInput.files);
+      }
+      el.imageFileInput.value = "";
+    };
+  }
+  if (el.btnReuseLastImage) {
+    el.btnReuseLastImage.onclick = () => reuseLastThreadImage();
+  }
+  if (el.composerCard) {
+    el.composerCard.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      el.composerCard.classList.add("drag-over");
+    });
+    el.composerCard.addEventListener("dragleave", () => {
+      el.composerCard.classList.remove("drag-over");
+    });
+    el.composerCard.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      el.composerCard.classList.remove("drag-over");
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+        addImageFiles(ev.dataTransfer.files);
+      }
+    });
+  }
+  el.input.addEventListener("paste", (ev) => {
+    const items = ev.clipboardData && ev.clipboardData.items;
+    if (!items) return;
+    const imgFiles = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "file" && it.type && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      ev.preventDefault();
+      addImageFiles(imgFiles);
+    }
+  });
+
+  // 启动拉取后端可配置附件限额
+  fetch("/attachments/config")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (!cfg) return;
+      Object.assign(imgConfig, cfg);
+      if (el.btnAddImage) el.btnAddImage.hidden = !imgConfig.upload_enabled;
+    })
+    .catch(() => {});
+
+  // S3 变更审查与 GC 预览轻量面板
+  const reviewEl = {
+    toggle: document.getElementById("btnReviewToggle"),
+    panel: document.getElementById("reviewPanel"),
+    select: document.getElementById("reviewRunSelect"),
+    refresh: document.getElementById("btnReviewRefresh"),
+    apply: document.getElementById("btnReviewApply"),
+    reject: document.getElementById("btnReviewReject"),
+    gcPreview: document.getElementById("btnReviewGcPreview"),
+    status: document.getElementById("reviewStatus"),
+    files: document.getElementById("reviewFiles"),
+  };
+
+  /** 拉取受管隔离任务列表并刷新当前选中任务的基线差异。 */
+  async function refreshReviewRuns() {
+    if (!reviewEl.select) return;
+    try {
+      const r = await fetch("/workspace/runs");
+      const data = await r.json();
+      const runs = (data && data.workspaces) || [];
+      reviewEl.select.innerHTML = "";
+      if (!runs.length) {
+        if (reviewEl.status) reviewEl.status.textContent = "暂无隔离任务副本";
+        if (reviewEl.files) reviewEl.files.innerHTML = "";
+        return;
+      }
+      runs.forEach((w) => {
+        const opt = document.createElement("option");
+        opt.value = w.workspace_id;
+        opt.textContent = (w.run_id || w.workspace_id) + " [" + w.review_status + "]";
+        reviewEl.select.appendChild(opt);
+      });
+      await loadReviewDiff(reviewEl.select.value);
+    } catch (err) {
+      if (reviewEl.status) reviewEl.status.textContent = "加载失败: " + err;
+    }
+  }
+
+  /** 拉取指定任务副本的按文件差异与验证状态。 */
+  async function loadReviewDiff(workspaceId) {
+    if (!workspaceId || !reviewEl.files) return;
+    try {
+      const r = await fetch("/workspace/runs/" + encodeURIComponent(workspaceId) + "/diff");
+      const data = await r.json();
+      const diff = data && data.diff;
+      if (!diff) return;
+      if (reviewEl.status) {
+        reviewEl.status.textContent =
+          "验证状态: " + diff.verification_state + " · 变更 " + (diff.files || []).length + " 个文件";
+      }
+      reviewEl.files.innerHTML = "";
+      (diff.files || []).forEach((f) => {
+        const row = document.createElement("label");
+        row.className = "review-file-row";
+        row.innerHTML =
+          '<input type="checkbox" class="review-file-chk" value="' +
+          esc(f.rel_path) +
+          '" checked /> <span>[' +
+          esc(f.display_kind || f.change_kind) +
+          "] " +
+          esc(f.rel_path) +
+          "</span>";
+        reviewEl.files.appendChild(row);
+      });
+    } catch (err) {
+      if (reviewEl.status) reviewEl.status.textContent = "差异加载失败: " + err;
+    }
+  }
+
+  if (reviewEl.toggle && reviewEl.panel) {
+    reviewEl.toggle.addEventListener("click", () => {
+      reviewEl.panel.hidden = !reviewEl.panel.hidden;
+      if (!reviewEl.panel.hidden) refreshReviewRuns();
+    });
+  }
+  if (reviewEl.refresh) reviewEl.refresh.addEventListener("click", refreshReviewRuns);
+  if (reviewEl.select) {
+    reviewEl.select.addEventListener("change", () => loadReviewDiff(reviewEl.select.value));
+  }
+  if (reviewEl.apply) {
+    reviewEl.apply.addEventListener("click", async () => {
+      const wid = reviewEl.select && reviewEl.select.value;
+      if (!wid) return;
+      const chosen = Array.from(document.querySelectorAll(".review-file-chk:checked")).map(
+        (x) => x.value
+      );
+      const r = await fetch("/workspace/runs/" + encodeURIComponent(wid) + "/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ selected_paths: chosen }),
+      });
+      const data = await r.json();
+      if (r.status === 409) {
+        if (reviewEl.status) reviewEl.status.textContent = "检测到冲突，已中止自动应用";
+        return;
+      }
+      if (reviewEl.status) {
+        reviewEl.status.textContent =
+          "已应用 " + ((data && data.applied_paths) || []).length + " 个文件（验证: " + (data.verification_state || "unverified") + "）";
+      }
+      refreshTree(".");
+    });
+  }
+  if (reviewEl.reject) {
+    reviewEl.reject.addEventListener("click", async () => {
+      const wid = reviewEl.select && reviewEl.select.value;
+      if (!wid) return;
+      await fetch("/workspace/runs/" + encodeURIComponent(wid) + "/reject", { method: "POST" });
+      if (reviewEl.status) reviewEl.status.textContent = "已拒绝该任务变更";
+      refreshReviewRuns();
+    });
+  }
+  if (reviewEl.gcPreview) {
+    reviewEl.gcPreview.addEventListener("click", async () => {
+      const r = await fetch("/workspace/gc/preview");
+      const data = await r.json();
+      const s = data && data.gc && data.gc.summary;
+      if (s && reviewEl.status) {
+        reviewEl.status.textContent =
+          "清理预览：可回收 " +
+          s.eligible_count +
+          " · 保留 " +
+          s.retained_count +
+          " · 未知目录跳过 " +
+          s.unknown_dir_count;
+      }
+    });
+  }
+
   // expose for tests / console
   window.openWorkspacePath = openWorkspacePath;
+  window.__yuChatMultimodal = {
+    getPending: () => pendingAttachments.slice(),
+    addImageFiles: addImageFiles,
+    removeAttachment: removeAttachment,
+    retryAttachment: (localId) => {
+      const target = pendingAttachments.find((x) => x.localId === localId);
+      if (target) uploadAttachmentItem(target);
+    },
+    getConfig: () => Object.assign({}, imgConfig),
+  };
 
   bindExamples();
   scrubInvalidSessions();
   setThread(currentThread);
   renderSessions();
+  refreshThreadHistoryAttachments();
   if (currentThread) setStatus("idle", "续聊就绪");
   if (localStorage.getItem(IDE_KEY) === "0") el.app.classList.add("ide-collapsed");
   initMonaco();

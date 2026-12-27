@@ -67,9 +67,14 @@
         </section>
 
         <footer id="composer">
-          <div class="composer-card">
-            <textarea id="input" rows="3" placeholder="发消息或创建任务…"></textarea>
+          <div id="composerCard" class="composer-card">
+            <div id="attachmentBar" class="attachment-bar" hidden aria-label="待发送图片附件"></div>
+            <div id="attachmentHint" class="attachment-hint" hidden></div>
+            <textarea id="input" rows="3" placeholder="发消息、粘贴或拖放图片…"></textarea>
             <div class="composer-actions">
+              <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <button type="button" id="btnAddImage" class="btn ghost tiny" title="添加图片（PNG/JPEG/WebP，支持拖放或粘贴）">+ 图片</button>
+              <button type="button" id="btnReuseLastImage" class="btn ghost tiny" title="引用本会话上一张历史图片" hidden>引用上图</button>
               <span class="hint">Enter 发送 · Shift+Enter 换行</span>
               <button type="button" id="btnStop" class="btn danger" disabled>Stop</button>
               <button type="button" id="btnSend" class="btn primary">发送</button>
@@ -82,9 +87,21 @@
     <aside id="ide" aria-label="工作区">
       <div class="ide-head">
         <span>工作区</span>
+        <button type="button" id="btnReviewToggle" class="btn ghost tiny" title="查看隔离任务变更审查与清理预览">审查</button>
         <button type="button" id="btnTreeRefresh" class="btn ghost tiny" title="刷新树">↻</button>
         <button type="button" id="btnSaveFile" class="btn secondary tiny" disabled>保存</button>
       </div>
+      <section id="reviewPanel" class="review-panel" hidden aria-label="变更审查">
+        <div class="review-head">
+          <select id="reviewRunSelect" class="review-select" aria-label="选择任务副本"></select>
+          <button type="button" id="btnReviewRefresh" class="btn ghost tiny">刷新</button>
+          <button type="button" id="btnReviewApply" class="btn primary tiny">应用选中</button>
+          <button type="button" id="btnReviewReject" class="btn ghost tiny">拒绝</button>
+          <button type="button" id="btnReviewGcPreview" class="btn ghost tiny">清理预览</button>
+        </div>
+        <div id="reviewStatus" class="review-status"></div>
+        <div id="reviewFiles" class="review-files"></div>
+      </section>
       <div class="ide-body">
         <div id="fileTree" class="file-tree"></div>
         <div class="editor-pane">

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -32,6 +32,11 @@ from app.runtime.cancel_registry import is_cancelled
 from app.context.long_mem import get_long_memory
 from app.context.long_mem.store import RememberRulesOutcome
 from app.context.memories import RunLogMemory, SessionMemory
+from app.multimodal.contracts import (
+    AttachmentMetadataRegistry,
+    get_attachment_registry,
+    normalize_multimodal_input,
+)
 from app.runtime.ingress import (
     normalize_client_thread_id,
     prepare_hitl_resume,
@@ -551,7 +556,7 @@ def _resolve_resume_route(
 
 
 def run_manus(
-    user_prompt: str,
+    user_prompt: str = "",
     *,
     model: BaseChatModel | None = None,
     max_steps: int | None = None,
@@ -562,6 +567,10 @@ def run_manus(
     checkpoint_path: str | None = None,
     difficulty: str | None = None,
     route_invoker: TierInvoker | None = None,
+    attachment_ids: Sequence[str] | None = None,
+    owner_id: str = "local",
+    attachment_registry: AttachmentMetadataRegistry | None = None,
+    run_id: str | None = None,
 ) -> dict:
     """
     跑一轮 YuManus（含最终 summarize）。
@@ -569,6 +578,10 @@ def run_manus(
     CA-4：
       - ``thread_id`` 空则新建 UUID；同 id 再次调用会**续跑**（只追加用户消息，不重置 step）。
       - 默认启用 SQLite checkpointer（``CHECKPOINT_ENABLED``）；测试可关或指定 ``checkpoint_path``。
+
+    S2-T0 IMG-CONTRACT：
+      - 支持 ``user_prompt`` 与 ``attachment_ids`` 至少一项非空；纯图自动生成占位描述避免空文本分类出错；
+      - 发送前校验附件归属并绑定至 ``(thread_id, run_id)``，运行期间持有短期 pin 防止并发清理。
 
     MULTI-AGENT-ROUTE：
       - ``difficulty``：任务难度（low/mid/high 或 easy/medium/hard），传了即按档位表分模型调用；
@@ -578,7 +591,14 @@ def run_manus(
     返回中含 ``thread_id``，便于客户端续聊 / 调 ``read_thread_state``。
     """
     settings = get_settings()
-    route = _resolve_route(settings, model, difficulty, route_invoker, user_prompt=user_prompt)
+    raw_att = [str(a).strip() for a in (attachment_ids or ()) if str(a or "").strip()]
+    effective_prompt = user_prompt
+    if raw_att:
+        norm = normalize_multimodal_input(user_prompt, raw_att, settings=settings)
+        effective_prompt = norm.effective_message
+    route = _resolve_route(
+        settings, model, difficulty, route_invoker, user_prompt=effective_prompt
+    )
     with use_route(route):
         result = _run_manus_inner(
             user_prompt,
@@ -591,6 +611,10 @@ def run_manus(
             thread_id=thread_id,
             use_checkpoint=use_checkpoint,
             checkpoint_path=checkpoint_path,
+            attachment_ids=raw_att,
+            owner_id=owner_id,
+            attachment_registry=attachment_registry,
+            run_id=run_id,
         )
     return {**result, **_route_result_fields(route)}
 
@@ -607,6 +631,10 @@ def _run_manus_inner(
     thread_id: str | None,
     use_checkpoint: bool | None,
     checkpoint_path: str | None,
+    attachment_ids: Sequence[str] | None = None,
+    owner_id: str = "local",
+    attachment_registry: AttachmentMetadataRegistry | None = None,
+    run_id: str | None = None,
 ) -> dict:
     """``run_manus`` 主体（原实现）：开路由时图节点各取档位模型，规则快路径用 low 档模型。"""
     if route is not None:
@@ -636,6 +664,10 @@ def _run_manus_inner(
             max_steps=max_steps,
             resume=resumed,
             settings=settings,
+            attachment_ids=attachment_ids,
+            owner_id=owner_id,
+            attachment_registry=attachment_registry,
+            run_id=run_id,
         )
     else:
         ingress = prepare_ingress(
@@ -644,13 +676,54 @@ def _run_manus_inner(
             max_steps=max_steps,
             resume=False,
             settings=settings,
+            attachment_ids=attachment_ids,
+            owner_id=owner_id,
+            attachment_registry=attachment_registry,
+            run_id=run_id,
         )
     tid = ingress.thread_id
     steps = ingress.max_steps
     graph_input = ingress.invoke_input
+    reg = attachment_registry or get_attachment_registry()
+    if ingress.attachment_ids:
+        reg.pin(ingress.attachment_ids)
+    try:
+        return _run_manus_after_ingress(
+            ingress=ingress,
+            user_prompt=ingress.message,
+            settings=settings,
+            llm=llm,
+            graph=graph,
+            checkpointer=checkpointer,
+            db_path=db_path,
+            task_store=get_task_store(settings, path=db_path),
+            persist_event_log=persist_event_log,
+            route=route,
+        )
+    finally:
+        if ingress.attachment_ids:
+            reg.unpin(ingress.attachment_ids)
 
+
+def _run_manus_after_ingress(
+    *,
+    ingress: Any,
+    user_prompt: str,
+    settings: Any,
+    llm: BaseChatModel,
+    graph: Any,
+    checkpointer: Any,
+    db_path: str,
+    task_store: Any,
+    persist_event_log: bool,
+    route: RouteContext | None,
+) -> dict:
+    """入图后主运行逻辑（确保外层统一 pin/unpin 附件引用不泄漏）。"""
+    tid = ingress.thread_id
+    steps = ingress.max_steps
+    graph_input = ingress.invoke_input
+    _ = (checkpointer, route)
     # S6：任务名片（与 checkpoint 同库另表）；开跑登记
-    task_store = get_task_store(settings, path=db_path)
     task_store.mark_running(tid, thread_id=tid, title=ingress.message)
 
     # LONG-MEM V2/M1：开跑规则快路径（触发→抽取→写 agent.md；去重；可观测）
@@ -810,13 +883,15 @@ def _run_manus_inner(
         "task_id": tid,
         "event_log": event_snapshot,
         "run_id": ingress.run_id,
+        "attachment_ids": list(ingress.attachment_ids),
+        "attachment_refs": list(ingress.attachment_refs),
         "long_mem_rules_written": bool(rules_outcome.written),
         "long_mem_rules_reason": rules_outcome.reason if rules_outcome.triggered else "",
     }
 
 
 def iter_manus_events(
-    user_prompt: str,
+    user_prompt: str = "",
     *,
     model: BaseChatModel | None = None,
     max_steps: int | None = None,
@@ -827,6 +902,10 @@ def iter_manus_events(
     checkpoint_path: str | None = None,
     difficulty: str | None = None,
     route_invoker: TierInvoker | None = None,
+    attachment_ids: Sequence[str] | None = None,
+    owner_id: str = "local",
+    attachment_registry: AttachmentMetadataRegistry | None = None,
+    run_id: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """
     CA-5 + SSE-TOK：按图节点产出事件，并转发 summarize 正文 token。
@@ -840,9 +919,17 @@ def iter_manus_events(
 
     ROUTE-SSE：与 ``run_manus`` 共用 ``_resolve_route`` 决定单一模型 / 多模型路由；
     ``difficulty`` 显式指定档位，``route_invoker`` 供单测注入假模型工厂。
+    S2-T0/T3：支持 ``attachment_ids`` 绑定与流式入口共用入图逻辑。
     """
     settings = get_settings()
-    route = _resolve_route(settings, model, difficulty, route_invoker, user_prompt=user_prompt)
+    raw_att = [str(a).strip() for a in (attachment_ids or ()) if str(a or "").strip()]
+    effective_prompt = user_prompt
+    if raw_att:
+        norm = normalize_multimodal_input(user_prompt, raw_att, settings=settings)
+        effective_prompt = norm.effective_message
+    route = _resolve_route(
+        settings, model, difficulty, route_invoker, user_prompt=effective_prompt
+    )
     if route is not None:
         llm = route.model_for("long_mem_rules")
     else:
@@ -870,6 +957,10 @@ def iter_manus_events(
             max_steps=max_steps,
             resume=resumed,
             settings=settings,
+            attachment_ids=raw_att,
+            owner_id=owner_id,
+            attachment_registry=attachment_registry,
+            run_id=run_id,
         )
     else:
         resumed = False
@@ -879,6 +970,10 @@ def iter_manus_events(
             max_steps=max_steps,
             resume=False,
             settings=settings,
+            attachment_ids=raw_att,
+            owner_id=owner_id,
+            attachment_registry=attachment_registry,
+            run_id=run_id,
         )
     tid = ingress.thread_id
     rid = ingress.run_id
@@ -905,6 +1000,8 @@ def iter_manus_events(
         "resumed": resumed,
         "message_preview": _preview_text(ingress.message, limit=120),
         "run_id": rid,
+        "attachment_ids": list(ingress.attachment_ids),
+        "attachment_refs": list(ingress.attachment_refs),
         **_route_start_fields(route),
     }
 

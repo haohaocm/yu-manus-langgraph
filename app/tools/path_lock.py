@@ -14,9 +14,18 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings, get_settings
+from app.tools.path_sandbox import get_scoped_workspace_root
 
-# 全局闸：shell 独占写；FS 操作持共享读。保证 shell 与文件工具不并行踩踏
+# 全局闸：shell 独占写；FS 操作持共享读。保证同工作区内 shell 与文件工具不并行踩踏
 _WORKSPACE_GATE_KEY = "__agent_workspace_gate__"
+
+
+def _current_gate_key() -> str:
+    """按当前绑定隔离根区分工作区闸，避免并发隔离任务互挡。"""
+    scoped = get_scoped_workspace_root()
+    if scoped is not None:
+        return f"{_WORKSPACE_GATE_KEY}:{scoped}"
+    return _WORKSPACE_GATE_KEY
 
 
 class _RWLock:
@@ -92,7 +101,8 @@ class PathLockRegistry:
 
         多 path 按字符串排序加锁。
         """
-        keys = sorted({_WORKSPACE_GATE_KEY, *(self._norm_key(p) for p in paths)})
+        gate_key = _current_gate_key()
+        keys = sorted({gate_key, *(self._norm_key(p) for p in paths)})
         locks = [self._lock_for(k) for k in keys]
         for lock in locks:
             lock.acquire_read()
@@ -110,7 +120,7 @@ class PathLockRegistry:
         写 path 独占；闸 key 共享读，使 shell 的闸写锁能挡住 FS。
         """
         path_keys = sorted({self._norm_key(p) for p in paths})
-        gate = self._lock_for(_WORKSPACE_GATE_KEY)
+        gate = self._lock_for(_current_gate_key())
         path_locks = [self._lock_for(k) for k in path_keys]
         # 先闸读，再各 path 写（固定顺序：闸 → 排序后的 path）
         gate.acquire_read()
@@ -130,7 +140,7 @@ class PathLockRegistry:
         """
         shell 独占工作区闸（写锁），期间所有 FS 读/写等待。
         """
-        gate = self._lock_for(_WORKSPACE_GATE_KEY)
+        gate = self._lock_for(_current_gate_key())
         gate.acquire_write()
         try:
             yield

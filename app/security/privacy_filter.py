@@ -446,10 +446,10 @@ def is_local_profile(
         p = target
     else:
         name = (target or s.llm_profile or "").strip().lower()
-        if name != "local":
+        if not (name == "local" or name.startswith("local_")):
             return False
         p = resolve_model_profile(s, profile=name)
-    return p.name == "local" and _is_loopback_url(p.base_url)
+    return (p.name == "local" or p.name.startswith("local_")) and _is_loopback_url(p.base_url)
 
 
 def ensure_profile_allowed(

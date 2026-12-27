@@ -91,6 +91,8 @@ class ManusState(TypedDict):
     plan_verify_files: NotRequired[list]
     # 本轮开跑身份（INGRESS 写入；persist_run 落盘用）
     run_id: NotRequired[str]
+    # S2-T0 IMG-CONTRACT：本轮有序图片附件轻引用（绝不含原图字节或 Base64）
+    attachment_refs: NotRequired[list[dict]]
     # 图内 persist_run 是否已落盘（防 manus 成功路径双写）
     persist_run_done: NotRequired[bool]
 
