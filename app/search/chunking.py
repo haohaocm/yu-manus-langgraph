@@ -20,6 +20,11 @@ from app.search.scope import (
     path_has_ignored_dir,
     search_glob_patterns,
 )
+from app.security.privacy_filter import (
+    PrivacyChannel,
+    is_path_blocked_for_channel,
+    redact_text,
+)
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
 
 # CE-6 旧默认（corpus 模式仍可用）
@@ -107,13 +112,16 @@ def chunk_file(
     window: int = 40,
     overlap: int = 10,
     mode: str | None = None,
+    settings: Settings | None = None,
 ) -> list[TextChunk]:
-    """读取单个文本文件并切块；二进制或无法读取则返回空列表。
+    """读取单个文本文件并切块；禁读敏感路径、二进制或无法读取则返回空列表。
 
-    ``mode``：``line`` 全员行窗；``ast`` 仅 ``.py`` 走 AST；``auto`` 按后缀路由
-    （``.py``→AST，``.md``/``.mdx``→标题切，其它行窗）。``mode=None`` 时读
-    ``Settings.search_chunk_mode``。
+    S1-T1：切块前先复用 FS-SCOPE 拦截禁读文件，并对文本内容按 ``INDEX`` 出口脱敏，
+    避免明文密钥/令牌进入 BM25 或向量索引。
     """
+    s = settings or get_settings()
+    if is_path_blocked_for_channel(file_path, PrivacyChannel.INDEX, settings=s):
+        return []
     try:
         raw = file_path.read_bytes()
     except OSError:
@@ -125,10 +133,12 @@ def chunk_file(
     except UnicodeDecodeError:
         text = raw.decode("utf-8", errors="replace")
 
+    text = redact_text(text, channel=PrivacyChannel.INDEX, settings=s)
+
     rel = rel_path.replace("\\", "/")
     resolved_mode = mode
     if resolved_mode is None:
-        resolved_mode = get_settings().search_chunk_mode
+        resolved_mode = s.search_chunk_mode
 
     # 延迟导入：chunk_route → chunking，避免循环
     from app.search.chunk_route import chunk_text_by_strategy
@@ -142,16 +152,24 @@ def chunk_file(
     )
 
 
-def iter_corpus_files(corpus_root: Path, globs: tuple[str, ...] = _DEFAULT_GLOBS) -> list[Path]:
-    """列出语料目录下待切块文件（跳过常见无关目录）。"""
+def iter_corpus_files(
+    corpus_root: Path,
+    globs: tuple[str, ...] = _DEFAULT_GLOBS,
+    *,
+    settings: Settings | None = None,
+) -> list[Path]:
+    """列出语料目录下待切块文件（跳过常见无关目录与 FS-SCOPE 禁读敏感文件）。"""
     if not corpus_root.is_dir():
         return []
+    s = settings or get_settings()
     found: list[Path] = []
     for pattern in globs:
         for p in corpus_root.rglob(pattern):
             if not p.is_file():
                 continue
             if any(part in _SKIP_DIR_NAMES for part in p.parts):
+                continue
+            if is_path_blocked_for_channel(p, PrivacyChannel.INDEX, settings=s):
                 continue
             found.append(p)
     return sorted(set(found), key=lambda x: str(x).lower())
@@ -191,9 +209,9 @@ def chunk_corpus(
     mode = normalize_chunk_mode(s.search_chunk_mode)
 
     out: list[TextChunk] = []
-    for fp in iter_corpus_files(corpus_path):
+    for fp in iter_corpus_files(corpus_path, settings=s):
         rel = fp.resolve().relative_to(base).as_posix()
-        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode))
+        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode, settings=s))
     return out
 
 
@@ -231,6 +249,9 @@ def iter_scoped_files(
             # 单文件过大：跳过，不算向量
             if not is_file_within_size_limit(path, s):
                 continue
+            # S1-T1：复用 FS-SCOPE，禁读敏感路径不进入检索索引
+            if is_path_blocked_for_channel(path, PrivacyChannel.INDEX, settings=s):
+                continue
             found.add(path.resolve())
     return sorted(found, key=lambda p: p.as_posix().lower())
 
@@ -264,7 +285,9 @@ def chunk_workspace(
         except ValueError as exc:
             # 理论上不应发生；防御性跳过逃逸路径
             raise PathSandboxError(f"file escapes workspace: {fp}") from exc
-        out.extend(chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode))
+        out.extend(
+            chunk_file(fp, rel_path=rel, window=win, overlap=ov, mode=mode, settings=s)
+        )
 
     if enforce_budget:
         ensure_chunk_budget(len(out), s)

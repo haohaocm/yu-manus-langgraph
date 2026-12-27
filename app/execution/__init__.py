@@ -1,0 +1,82 @@
+"""命令执行器抽象、非特权容器沙箱与可靠停止包（S1-T2 / S1-T3 / S1-T4）。"""
+
+from app.execution.docker_runner import (
+    ContainerSandboxSpec,
+    DockerSandboxRunner,
+    build_docker_run_args,
+    filter_container_env,
+    prepare_isolated_workspace_copy,
+)
+from app.execution.isolated import (
+    IsolatedExecutor,
+    IsolatedRunner,
+    TempCopyIsolatedRunner,
+    UnavailableContainerRunner,
+)
+from app.execution.local import LocalExecutor
+from app.execution.process_runtime import (
+    ActiveProcessHandle,
+    BoundedStreamBuffer,
+    ManagedProcessResult,
+    ProcessRegistry,
+    cancel_execution_run,
+    clear_execution_cancel,
+    get_process_registry,
+    is_execution_cancelled,
+    reset_execution_registry_for_tests,
+    run_managed_process,
+    terminate_process_tree,
+)
+from app.execution.service import execute_command, get_executor
+from app.execution.types import (
+    DEFAULT_ENV_ALLOWLIST,
+    CommandExecutor,
+    ExecutionEvent,
+    ExecutionLimits,
+    ExecutionRequest,
+    ExecutionResult,
+    ExitReason,
+    RawProcessOutcome,
+    build_sanitized_env,
+    diff_workspace_files,
+    parse_env_allowlist,
+    snapshot_workspace_files,
+)
+
+__all__ = [
+    "ActiveProcessHandle",
+    "BoundedStreamBuffer",
+    "ContainerSandboxSpec",
+    "DEFAULT_ENV_ALLOWLIST",
+    "CommandExecutor",
+    "DockerSandboxRunner",
+    "ExecutionEvent",
+    "ExecutionLimits",
+    "ExecutionRequest",
+    "ExecutionResult",
+    "ExitReason",
+    "IsolatedExecutor",
+    "IsolatedRunner",
+    "LocalExecutor",
+    "ManagedProcessResult",
+    "ProcessRegistry",
+    "RawProcessOutcome",
+    "TempCopyIsolatedRunner",
+    "UnavailableContainerRunner",
+    "build_docker_run_args",
+    "build_sanitized_env",
+    "cancel_execution_run",
+    "clear_execution_cancel",
+    "diff_workspace_files",
+    "execute_command",
+    "filter_container_env",
+    "get_executor",
+    "get_process_registry",
+    "is_execution_cancelled",
+    "parse_env_allowlist",
+    "prepare_isolated_workspace_copy",
+    "reset_execution_registry_for_tests",
+    "run_managed_process",
+    "snapshot_workspace_files",
+    "terminate_process_tree",
+]

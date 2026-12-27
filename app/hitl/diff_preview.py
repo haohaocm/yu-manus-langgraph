@@ -26,8 +26,7 @@ from typing import Any, Mapping
 from app.config import Settings, get_settings
 from app.hitl.policy import HitlDecision, HitlVerdict, classify_tool_call
 from app.tools.fs_write import str_replace_safe, write_text_safe
-from app.tools.path_sandbox import PathSandboxError, resolve_safe
-from app.tools.shell_tools import run_shell_safe
+from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
 
 
 @dataclass
@@ -272,9 +271,24 @@ def build_hitl_proposal(
         hitl_trust_workspace_shell=bool(s.hitl_trust_workspace_shell),
         workspace_root=root,
         schema=schema,
+        network_shell_require_approval=bool(
+            getattr(s, "policy_network_shell_require_approval", True)
+        ),
     )
 
-    proposal = HitlProposal(tool=name, args=raw_args, verdict=verdict)
+    ws_resolved = str((root if root is not None else get_workspace_root(s)).resolve())
+    proposal = HitlProposal(
+        tool=name,
+        args=raw_args,
+        verdict=verdict,
+        meta={
+            "category": verdict.category,
+            "policy_source": verdict.policy_source,
+            "action_digest": verdict.action_digest,
+            "workspace_root": ws_resolved,
+            "approval_ttl_sec": float(getattr(s, "policy_approval_ttl_sec", 300.0)),
+        },
+    )
 
     if verdict.decision == HitlDecision.HARD_DENY:
         proposal.error = verdict.reason
@@ -385,8 +399,16 @@ def apply_approved_tool(
             settings=settings,
         )
     if name == "run_shell":
+        from app.tools.shell_tools import run_shell_safe
+
         cmd = str(raw.get("command") or raw.get("cmd") or "")
         cwd = str(raw.get("working_directory") or ".")
-        # 与 Agent 工具同一套安全执行；返回 ok/error 多行文本
-        return run_shell_safe(cmd, working_directory=cwd, root=root, settings=settings)
+        # 已在 HITL 闸门完成绑定凭证复核，避免对单次审批重复做二次拦截
+        return run_shell_safe(
+            cmd,
+            working_directory=cwd,
+            root=root,
+            settings=settings,
+            skip_policy_check=True,
+        )
     return f"error: apply_approved_tool does not support {name!r}"

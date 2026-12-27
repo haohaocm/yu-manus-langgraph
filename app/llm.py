@@ -10,6 +10,13 @@ import httpx
 from langchain_openai import ChatOpenAI
 
 from app.config import ModelProfile, Settings, get_settings, resolve_model_profile
+from app.security.privacy_filter import (
+    PrivacyChannel,
+    ensure_profile_allowed,
+    is_local_profile,
+    redact_payload,
+    redact_text,
+)
 
 
 def _http_client(timeout: float = 120.0) -> httpx.Client:
@@ -58,7 +65,11 @@ def build_chat_model(
     - ``callbacks`` 挂在模型对象上，之后 ``bind_tools`` / 流式调用也会触发（供调用统计）；
       传了 ``callbacks`` 时同时开 ``stream_usage``，流式调用（summarize）也能拿到 token 用量。
     """
-    p = resolve_model_profile(settings, profile=profile)
+    s = settings or get_settings()
+    p = ensure_profile_allowed(
+        resolve_model_profile(s, profile=profile),
+        settings=s,
+    )
     return ChatOpenAI(
         model=p.model_name,
         api_key=p.api_key,
@@ -96,9 +107,19 @@ def stream_chat(
     用于需要展示深度思考过程的场景：LangChain 的 ``ChatOpenAI`` 流式会丢弃
     ``delta.reasoning_content``，此处直接读原始 delta。支持按 ``profile`` 选模型，``client`` 可注入假对象供单测。
     """
-    p = resolve_model_profile(settings, profile=profile)
+    s = settings or get_settings()
+    p = ensure_profile_allowed(
+        resolve_model_profile(s, profile=profile),
+        settings=s,
+    )
+    channel = (
+        PrivacyChannel.MODEL_INPUT
+        if is_local_profile(p, settings=s)
+        else PrivacyChannel.OUTBOUND
+    )
+    safe_messages = redact_payload(messages, channel=channel, settings=s)
     client = client or _openai_client(p)
-    kwargs: dict[str, Any] = {"model": p.model_name, "messages": messages, "stream": True}
+    kwargs: dict[str, Any] = {"model": p.model_name, "messages": safe_messages, "stream": True}
     if enable_thinking is not None and p.name != "local":
         kwargs["extra_body"] = thinking_body(p, bool(enable_thinking))
     for chunk in client.chat.completions.create(**kwargs):
@@ -165,9 +186,19 @@ def invoke_responses(
     ``enable_thinking`` 非 None 时经 ``extra_body`` 传给服务端；支持按 ``profile`` 选模型，
     ``client`` 可注入假对象供单测。仅百炼等支持 Responses API 的端点可用；实验室 vLLM 不支持。
     """
-    p = resolve_model_profile(settings, profile=profile)
+    s = settings or get_settings()
+    p = ensure_profile_allowed(
+        resolve_model_profile(s, profile=profile),
+        settings=s,
+    )
+    channel = (
+        PrivacyChannel.MODEL_INPUT
+        if is_local_profile(p, settings=s)
+        else PrivacyChannel.OUTBOUND
+    )
+    safe_prompt = redact_text(prompt, channel=channel, settings=s)
     client = client or _openai_client(p)
-    kwargs: dict[str, Any] = {"model": p.model_name, "input": prompt}
+    kwargs: dict[str, Any] = {"model": p.model_name, "input": safe_prompt}
     if enable_thinking is not None:
         kwargs["extra_body"] = {"enable_thinking": bool(enable_thinking)}
     return _parse_responses_output(client.responses.create(**kwargs))

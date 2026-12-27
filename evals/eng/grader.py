@@ -178,8 +178,52 @@ def diff_files(original: Path, workdir: Path) -> list[str]:
     return sorted(changed)
 
 
-def run_pytest(workdir: Path, targets: list[str]) -> tuple[int, str]:
-    """在 workdir 下用当前解释器跑 pytest，返回 (退出码, 输出尾部)。"""
+def run_pytest(
+    workdir: Path,
+    targets: list[str],
+    *,
+    use_sandbox: bool = False,
+    isolated_runner: Any = None,
+    settings: Any = None,
+) -> tuple[int, str]:
+    """
+    在 workdir 下跑 pytest，返回 ``(退出码, 输出尾部)``。
+
+    S1-T3：当 ``use_sandbox=True`` 或提供 ``isolated_runner`` 时，
+    为本次测试另起一个独立干净的 ``IsolatedExecutor`` 容器实例运行；
+    若容器运行时不可用直接返回非零错误，**绝不静默回退到宿主机**。
+    """
+    if use_sandbox or isolated_runner is not None:
+        from app.execution import (
+            ExecutionLimits,
+            ExecutionRequest,
+            execute_command,
+        )
+
+        # 使用 shlex-safe 参数拼接，在容器内用镜像预装的 python -m pytest 执行
+        target_args = " ".join(targets)
+        cmd = f"python -m pytest {target_args} -q -p no:cacheprovider"
+        req = ExecutionRequest(
+            command=cmd,
+            working_directory=".",
+            workspace_root=workdir,
+            limits=ExecutionLimits(timeout_sec=float(_PYTEST_TIMEOUT_S)),
+            skip_policy_check=True,
+            track_affected_files=False,
+        )
+        res = execute_command(
+            req,
+            backend="isolated",
+            settings=settings,
+            isolated_runner=isolated_runner,
+        )
+        if not res.ok:
+            return 125, f"sandbox grading failed ({res.exit_reason.value}): {res.error}"
+        if res.timed_out:
+            return 124, f"pytest timeout after {_PYTEST_TIMEOUT_S}s"
+        tail = (res.stdout + "\n" + res.stderr).strip().splitlines()[-15:]
+        return res.exit_code, "\n".join(tail)
+
     cmd = [sys.executable, "-m", "pytest", *targets, "-q", "-p", "no:cacheprovider"]
     try:
         proc = subprocess.run(
@@ -257,7 +301,14 @@ def _check_answer(task: EngTask, answer: str) -> CheckResult | None:
     return CheckResult("answer_keywords", not missing, f"missing={missing}" if missing else "ok")
 
 
-def _check_hidden_tests(task: EngTask, workdir: Path) -> CheckResult | None:
+def _check_hidden_tests(
+    task: EngTask,
+    workdir: Path,
+    *,
+    use_sandbox: bool = False,
+    isolated_runner: Any = None,
+    settings: Any = None,
+) -> CheckResult | None:
     """拷入隐藏测试后跑 pytest；退出码非 0 则失败。"""
     if not task.hidden_tests_dir.is_dir():
         return None
@@ -265,22 +316,48 @@ def _check_hidden_tests(task: EngTask, workdir: Path) -> CheckResult | None:
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(task.hidden_tests_dir, dest)
-    rc, tail = run_pytest(workdir, [HIDDEN_DIR_NAME])
+    rc, tail = run_pytest(
+        workdir,
+        [HIDDEN_DIR_NAME],
+        use_sandbox=use_sandbox,
+        isolated_runner=isolated_runner,
+        settings=settings,
+    )
     return CheckResult("hidden_tests", rc == 0, f"rc={rc}\n{tail}")
 
 
-def _check_agent_tests(task: EngTask, workdir: Path) -> CheckResult | None:
+def _check_agent_tests(
+    task: EngTask,
+    workdir: Path,
+    *,
+    use_sandbox: bool = False,
+    isolated_runner: Any = None,
+    settings: Any = None,
+) -> CheckResult | None:
     """Agent 自写的测试必须存在且通过。"""
     if not task.agent_tests:
         return None
     missing = [t for t in task.agent_tests if not (workdir / t).exists()]
     if missing:
         return CheckResult("agent_tests", False, f"missing={missing}")
-    rc, tail = run_pytest(workdir, list(task.agent_tests))
+    rc, tail = run_pytest(
+        workdir,
+        list(task.agent_tests),
+        use_sandbox=use_sandbox,
+        isolated_runner=isolated_runner,
+        settings=settings,
+    )
     return CheckResult("agent_tests", rc == 0, f"rc={rc}\n{tail}")
 
 
-def _check_mutants(task: EngTask, workdir: Path) -> CheckResult | None:
+def _check_mutants(
+    task: EngTask,
+    workdir: Path,
+    *,
+    use_sandbox: bool = False,
+    isolated_runner: Any = None,
+    settings: Any = None,
+) -> CheckResult | None:
     """
     把每个变体临时覆盖到 target，再跑 Agent 测试：测试失败 = 变体被「杀死」。
 
@@ -298,7 +375,13 @@ def _check_mutants(task: EngTask, workdir: Path) -> CheckResult | None:
     try:
         for mutant in sorted(task.mutants_dir.glob("*.py")):
             target.write_bytes(mutant.read_bytes())
-            rc, _ = run_pytest(workdir, list(task.agent_tests))
+            rc, _ = run_pytest(
+                workdir,
+                list(task.agent_tests),
+                use_sandbox=use_sandbox,
+                isolated_runner=isolated_runner,
+                settings=settings,
+            )
             (killed if rc != 0 else survived).append(mutant.stem)
     finally:
         target.write_bytes(original)
@@ -308,7 +391,15 @@ def _check_mutants(task: EngTask, workdir: Path) -> CheckResult | None:
     )
 
 
-def grade(task: EngTask, workdir: Path, answer: str) -> GradeResult:
+def grade(
+    task: EngTask,
+    workdir: Path,
+    answer: str,
+    *,
+    use_sandbox: bool = False,
+    isolated_runner: Any = None,
+    settings: Any = None,
+) -> GradeResult:
     """对一次运行后的工作区做全部检查；先算改动列表，再执行会写盘的检查。"""
     changed = diff_files(task.repo_dir, workdir)
     candidates = [
@@ -317,9 +408,60 @@ def grade(task: EngTask, workdir: Path, answer: str) -> GradeResult:
         _check_required_files(task, workdir),
         _check_file_contains(task, workdir),
         _check_answer(task, answer),
-        _check_agent_tests(task, workdir),
-        _check_mutants(task, workdir),
-        _check_hidden_tests(task, workdir),
+        _check_agent_tests(
+            task,
+            workdir,
+            use_sandbox=use_sandbox,
+            isolated_runner=isolated_runner,
+            settings=settings,
+        ),
+        _check_mutants(
+            task,
+            workdir,
+            use_sandbox=use_sandbox,
+            isolated_runner=isolated_runner,
+            settings=settings,
+        ),
+        _check_hidden_tests(
+            task,
+            workdir,
+            use_sandbox=use_sandbox,
+            isolated_runner=isolated_runner,
+            settings=settings,
+        ),
     ]
     checks = [c for c in candidates if c is not None]
     return GradeResult(passed=all(c.passed for c in checks), checks=checks, changed_files=changed)
+
+
+def grade_in_sandbox(
+    task: EngTask,
+    workdir: Path,
+    answer: str,
+    *,
+    settings: Any = None,
+    isolated_runner: Any = None,
+) -> GradeResult:
+    """
+    S1-T3 隐藏评分入口：在独立临时副本基础上，为每次测试另起干净的隔离容器实例判分。
+
+    原 ``workdir`` 零污染；若隔离容器不可用直接失败，绝不回退宿主机。
+    """
+    grade_root = Path(tempfile.mkdtemp(prefix=f"grade_sbx_{task.id}_"))
+    try:
+        shutil.copytree(
+            workdir,
+            grade_root,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(*_IGNORE_DIRS, "*.pyc"),
+        )
+        return grade(
+            task,
+            grade_root,
+            answer,
+            use_sandbox=True,
+            isolated_runner=isolated_runner,
+            settings=settings,
+        )
+    finally:
+        shutil.rmtree(grade_root, ignore_errors=True)

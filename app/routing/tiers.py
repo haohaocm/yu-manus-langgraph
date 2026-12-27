@@ -63,8 +63,14 @@ def parse_difficulty(value: str) -> Tier:
 
 
 def tier_to_profile(tier: str, settings: Settings | None = None) -> str:
-    """按配置 ``llm_tier_low/mid/high`` 把档位映射到模型档案名（``local`` / ``cloud``）。"""
+    """
+    按配置 ``llm_tier_low/mid/high`` 把档位映射到模型档案名（``local`` / ``cloud`` / ``deepseek``）。
+
+    S1-T1：当 ``PRIVACY_LOCAL_ONLY=true`` 时强制锁定 ``local``，禁止自动路由或云端降级。
+    """
     s = settings or get_settings()
+    if bool(getattr(s, "privacy_local_only", False)):
+        return "local"
     t = parse_difficulty(tier)
     mapping = {"low": s.llm_tier_low, "mid": s.llm_tier_mid, "high": s.llm_tier_high}
     return mapping[t].strip().lower()

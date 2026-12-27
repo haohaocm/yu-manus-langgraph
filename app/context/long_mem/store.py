@@ -27,6 +27,7 @@ from app.context.long_mem.prune import (
 )
 from app.context.long_mem.rules_extract import extract_rules_with_llm
 from app.context.long_mem.rules_intent import match_remember_rules_intent
+from app.security.privacy_filter import PrivacyChannel, redact_text
 from app.tools.path_sandbox import get_workspace_root
 
 # 进模默认硬帽（字符）；可用 Settings.long_mem_prompt_max_chars 覆盖
@@ -250,11 +251,14 @@ class LongMemory:
             to_add_bodies: list[str] = []
             bullets: list[str] = []
             for body in candidates:
-                key = normalize_mem_line_key(body)
+                safe_body = redact_text(
+                    body, channel=PrivacyChannel.MEMORY, settings=s
+                )
+                key = normalize_mem_line_key(safe_body)
                 if not key or key in existing:
                     continue
-                to_add_bodies.append(body)
-                bullets.append(_format_auto_bullet(body))
+                to_add_bodies.append(safe_body)
+                bullets.append(_format_auto_bullet(safe_body))
                 existing.add(key)
 
             if not bullets:
@@ -359,7 +363,13 @@ class LongMemory:
             workspace if workspace is not None else get_workspace_root(s)
         ).resolve()
         path = preferences_md_path(root)
-        new_bullets = [_format_auto_bullet(p) for p in preferences if str(p).strip()]
+        new_bullets = [
+            _format_auto_bullet(
+                redact_text(str(p), channel=PrivacyChannel.MEMORY, settings=s)
+            )
+            for p in preferences
+            if str(p).strip()
+        ]
         if not new_bullets:
             return self.ensure(root, settings=s)
 

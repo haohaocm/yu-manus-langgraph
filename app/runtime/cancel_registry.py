@@ -36,6 +36,12 @@ def begin_run(thread_id: str, run_id: str) -> None:
     with _lock:
         _flags[rid] = threading.Event()
         _active_run[tid] = rid
+    try:
+        from app.execution.process_runtime import clear_execution_cancel
+
+        clear_execution_cancel(rid)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def clear_cancel(thread_id: str, run_id: str | None = None) -> None:
@@ -97,7 +103,14 @@ def request_cancel(thread_id: str = "", *, run_id: str | None = None) -> bool:
         if tid and tid not in _active_run and _norm(run_id) == "":
             _active_run[tid] = key
         ev.set()
-        return True
+    # S1-T4：联动强杀该 run_id 名下正在运行的命令进程树与临时容器（不影响其他 run_id）
+    try:
+        from app.execution.process_runtime import cancel_execution_run
+
+        cancel_execution_run(key)
+    except Exception:  # noqa: BLE001
+        pass
+    return True
 
 
 def is_cancelled(thread_id: str = "", *, run_id: str | None = None) -> bool:
@@ -121,3 +134,9 @@ def reset_cancel_registry_for_tests() -> None:
     with _lock:
         _flags.clear()
         _active_run.clear()
+    try:
+        from app.execution.process_runtime import reset_execution_registry_for_tests
+
+        reset_execution_registry_for_tests()
+    except Exception:  # noqa: BLE001
+        pass

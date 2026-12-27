@@ -111,6 +111,19 @@ class Settings(BaseSettings):
     # CA-2：受控 shell
     shell_timeout_sec: float = 60.0
     shell_max_output_chars: int = 80_000
+    # S1-T2 EXEC-API：命令执行后端（local / isolated）与附加环境变量白名单（逗号分隔）
+    execution_backend: str = "local"
+    execution_env_allowlist: str = ""
+    # S1-T3 SANDBOX：非特权临时容器隔离配置（默认断网、只读根、资源受限、非 root）
+    sandbox_docker_binary: str = "docker"
+    sandbox_image: str = "yu-manus-sandbox:latest"
+    sandbox_network_mode: str = "none"
+    sandbox_cpus: float = 1.0
+    sandbox_memory_mb: int = 512
+    sandbox_pids_limit: int = 128
+    sandbox_user: str = "65532:65532"
+    sandbox_read_only_rootfs: bool = True
+    sandbox_tmpfs_mb: int = 64
 
     # CA-4：LangGraph SQLite checkpointer（相对仓库根或绝对路径）
     checkpoint_sqlite_path: str = "artifacts/checkpoints/manus.sqlite"
@@ -123,6 +136,21 @@ class Settings(BaseSettings):
     hitl_trust_workspace_writes: bool = True
     # 工作根内 run_shell 信任免批（cwd 经 resolve_safe；黑名单仍 hard_deny）
     hitl_trust_workspace_shell: bool = True
+    # S1-T0 POLICY：审批凭证默认有效期（秒）；过期后必须重新审批
+    policy_approval_ttl_sec: float = 300.0
+    # S1-T0 POLICY：Shell 命令命中显式联网操作时是否要求人工审批（即使开启工作根 shell 信任）
+    policy_network_shell_require_approval: bool = True
+    # S1-T1 PRIV-FILTER：敏感数据过滤总开关与五出口分控（检索/进模/外发/日志/记忆）
+    privacy_filter_enabled: bool = True
+    privacy_redact_index: bool = True
+    privacy_redact_model_input: bool = True
+    privacy_redact_outbound: bool = True
+    privacy_redact_logs: bool = True
+    privacy_redact_memory: bool = True
+    # 纯本地模式：true 时禁止一切云端模型调用与云端降级（外部请求必须为 0）
+    privacy_local_only: bool = False
+    # 图片外发总许可：false 时即使文本允许云端，图片也默认禁止发往外部模型（需单独授权）
+    privacy_allow_cloud_images: bool = False
     # HITL-DYN D4：同线程连续人拒达阈值 → 标 failed 走 replan；false 则只回喂 error
     hitl_reject_replan: bool = True
     # 连续拒绝次数阈值（默认 3）

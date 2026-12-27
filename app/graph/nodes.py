@@ -13,6 +13,11 @@ from langgraph.prebuilt import ToolNode
 from app.config import get_settings
 from app.context.credibility import apply_cred_to_tool_messages, format_cred_usage_hint
 from app.context.dump import dump_projected_messages
+from app.security.privacy_filter import (
+    PrivacyChannel,
+    is_local_profile,
+    redact_messages,
+)
 from app.context.memories import SessionMemory
 from app.context.project import build_model_context
 from app.context.token_budget import (
@@ -496,6 +501,15 @@ def make_reason_node(model: BaseChatModel, tools: list, *, profile_name: str | N
         budget = _context_budget(settings, tools_tokens, step_profile)
         trim = trim_messages_to_budget(invoke_messages, budget, chars_per_token=cpt)
         invoke_messages = list(trim.messages)
+        # S1-T1：进模前按本地/外发通道脱敏（不原地修改图 state 中的消息）
+        priv_channel = (
+            PrivacyChannel.MODEL_INPUT
+            if is_local_profile(step_profile, settings=settings)
+            else PrivacyChannel.OUTBOUND
+        )
+        invoke_messages = redact_messages(
+            invoke_messages, channel=priv_channel, settings=settings
+        )
         dyn = _dyn_meta(settings, step_profile, int(trim.tokens_after) + int(tools_tokens))
         if trim.trimmed:
             win_note = (
@@ -1272,12 +1286,20 @@ def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None
         ]
         # TOK-1-SUM + CTX-8K(-DYN)：总结出口同样按档案窗口推导预算（不 bind 工具，故工具定义为 0）
         settings = get_settings()
+        sum_profile = _resolve_step_profile(settings, profile_name)
         trim = trim_messages_to_budget(
             prompt,
-            _context_budget(settings, 0, _resolve_step_profile(settings, profile_name)),
+            _context_budget(settings, 0, sum_profile),
             chars_per_token=float(settings.context_chars_per_token),
         )
-        prompt = list(trim.messages)
+        sum_channel = (
+            PrivacyChannel.MODEL_INPUT
+            if is_local_profile(sum_profile, settings=settings)
+            else PrivacyChannel.OUTBOUND
+        )
+        prompt = redact_messages(
+            list(trim.messages), channel=sum_channel, settings=settings
+        )
         if trim.trimmed:
             logs.append(
                 f"summarize : context_trimmed "

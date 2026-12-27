@@ -12,6 +12,14 @@ from langchain_core.messages import BaseMessage
 from app.config import Settings, get_settings, resolve_model_profile
 from app.routing.stats import CallRecord, CallStatsHandler, summarize_records
 from app.routing.tiers import parse_difficulty, resolve_node_profile, resolve_node_tier
+from app.security.privacy_filter import (
+    PrivacyChannel,
+    ensure_profile_allowed,
+    is_local_profile,
+    redact_messages,
+    redact_payload,
+    redact_text,
+)
 
 # 模型工厂签名：(profile, callbacks) -> 模型；默认用 app.llm.build_chat_model，单测可注入假模型
 ModelFactory = Callable[[str, list[Any]], BaseChatModel]
@@ -62,11 +70,13 @@ class TierInvoker:
         reason 节点可在返回值上继续 ``bind_tools``，统计照常生效。
         """
         node_tier, profile = self.route(tier, node)
+        # S1-T1：构建模型前强校验数据边界（纯本地模式禁止任何外部档案实例化）
+        resolved_profile = ensure_profile_allowed(profile, settings=self.settings)
         key = (node, node_tier)
         with self._lock:
             model = self._models.get(key)
             if model is None:
-                model_name = resolve_model_profile(self.settings, profile=profile).model_name
+                model_name = resolved_profile.model_name
                 handler = CallStatsHandler(
                     node=node,
                     tier=node_tier,
@@ -87,11 +97,25 @@ class TierInvoker:
     ) -> BaseMessage:
         """
         统一调用入口：输入构造好的 prompt / 消息列表、任务难度（low/mid/high 或 easy/medium/hard）、
-        当前节点名，调用对应模型并返回 ``AIMessage``；本次调用自动写入 :attr:`records`。
+        当前节点名，经敏感信息脱敏后调用对应模型并返回 ``AIMessage``；本次调用自动写入 :attr:`records`。
 
         额外 ``kwargs`` 原样透传给模型 ``invoke``（如 ``config``）。
         """
-        return self.model_for(tier, node).invoke(messages, **kwargs)
+        _, profile = self.route(tier, node)
+        channel = (
+            PrivacyChannel.MODEL_INPUT
+            if is_local_profile(profile, settings=self.settings)
+            else PrivacyChannel.OUTBOUND
+        )
+        sanitized: Any = messages
+        if isinstance(messages, str):
+            sanitized = redact_text(messages, channel=channel, settings=self.settings)
+        elif isinstance(messages, list):
+            if messages and all(isinstance(m, BaseMessage) for m in messages):
+                sanitized = redact_messages(messages, channel=channel, settings=self.settings)
+            else:
+                sanitized = redact_payload(messages, channel=channel, settings=self.settings)
+        return self.model_for(tier, node).invoke(sanitized, **kwargs)
 
     def summary(self) -> dict[str, Any]:
         """返回本次运行的调用统计汇总（总计 + 按档位）。"""

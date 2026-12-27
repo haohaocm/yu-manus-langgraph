@@ -9,6 +9,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
+from app.security.privacy_filter import PrivacyChannel, redact_payload
 from app.tools.path_sandbox import get_workspace_root
 
 
@@ -68,10 +69,13 @@ def dump_projected_messages(
         "ts": datetime.now().isoformat(timespec="seconds"),
         "step": step,
         "message_count": len(messages),
-        "messages": [serialize_message(m) for m in messages],
+        "messages": [
+            redact_payload(serialize_message(m), channel=PrivacyChannel.LOG)
+            for m in messages
+        ],
     }
     if extra:
-        payload["extra"] = extra
+        payload["extra"] = redact_payload(extra, channel=PrivacyChannel.LOG)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",

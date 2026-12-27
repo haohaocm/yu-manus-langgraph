@@ -10,22 +10,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.security.privacy_filter import PrivacyChannel, redact_payload
 from app.tools.path_sandbox import get_workspace_root
 
 
 @dataclass
 class EventLog:
-    """一轮 run 的内存事件流。"""
+    """一轮 run 的内存事件流（S1-T1：写入事件自动按 LOG 通道脱敏）。"""
 
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     events: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, event_type: str, **payload: Any) -> None:
+        """追加一条事件；所有载荷先经 LOG 通道敏感信息脱敏。"""
+        safe_payload = redact_payload(payload, channel=PrivacyChannel.LOG)
         self.events.append(
             {
                 "ts": datetime.now(timezone.utc).isoformat(),
                 "type": event_type,
-                **payload,
+                **safe_payload,
             }
         )
 

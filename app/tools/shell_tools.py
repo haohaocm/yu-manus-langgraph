@@ -1,22 +1,26 @@
-"""CA-2：工作区内受控执行 shell 命令（纯函数 + Agent @tool）。
+"""CA-2 / S1-T2：工作区内受控执行 shell 命令（底层已收口至 ``app.execution`` 统一执行器）。
 
-- ``execute_shell_controlled``：结构化结果（供 HTTP / 内部复用）
+- ``execute_shell_controlled``：结构化结果（兼容既有调用方，底层走 ``execute_command``）
 - ``run_shell_safe``：同一执行内核，返回多行文本（供 Agent 工具）
-- cwd 经 ``resolve_safe``；超时与输出截断读 Settings
-- 命令黑名单由 HITL policy / HTTP 层拦截（本模块不重复黑名单）
+- 环境变量默认经白名单裁剪，执行前强制过统一授权门禁与路径沙箱
 """
 
 from __future__ import annotations
 
-import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from langchain_core.tools import tool
 
 from app.config import Settings, get_settings
-from app.tools.path_lock import locked_shell
-from app.tools.path_sandbox import PathSandboxError, resolve_safe
+from app.execution import (
+    CommandExecutor,
+    ExecutionLimits,
+    ExecutionRequest,
+    execute_command,
+)
+from app.hitl.unified_policy import ActionSource, ApprovalStore
 
 
 def _timeout_sec(settings: Settings | None, override: float | None) -> float:
@@ -35,16 +39,9 @@ def _max_output_chars(settings: Settings | None, override: int | None) -> int:
     return max(256, int(getattr(s, "shell_max_output_chars", 80_000) or 80_000))
 
 
-def _clip(text: str, limit: int) -> tuple[str, bool]:
-    """超长则截断并标注；返回 (文本, 是否截断)。"""
-    if len(text) <= limit:
-        return text, False
-    return text[:limit] + f"\n... truncated, max_chars={limit}", True
-
-
 @dataclass
 class ShellExecResult:
-    """受控 shell 一次执行的结构化结果。"""
+    """受控 shell 一次执行的结构化结果（保留既有字段并透出统一执行器元数据）。"""
 
     ok: bool
     exit_code: int
@@ -54,6 +51,11 @@ class ShellExecResult:
     cwd: str
     command: str
     error: str | None = None
+    backend: str = "local"
+    exit_reason: str = ""
+    affected_files: list[str] = field(default_factory=list)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    policy_source: str = ""
 
 
 def execute_shell_controlled(
@@ -64,119 +66,60 @@ def execute_shell_controlled(
     settings: Settings | None = None,
     timeout_sec: float | None = None,
     max_output_chars: int | None = None,
+    env_allowlist: tuple[str, ...] | None = None,
+    source: ActionSource = ActionSource.SHELL,
+    task_id: str = "",
+    run_id: str = "",
+    grant_id: str | None = None,
+    skip_policy_check: bool = False,
+    backend: str | None = None,
+    executor: CommandExecutor | None = None,
+    approval_store: ApprovalStore | None = None,
 ) -> ShellExecResult:
     """
-    在沙箱 cwd 下执行 command（shell=True），返回结构化结果。
+    通过统一命令执行器（``app.execution.execute_command``）在沙箱 cwd 下执行 command。
 
-    沙箱失败或空命令时 ok=False 且填写 error；不抛给调用方业务异常（除未预期）。
+    未授权、空命令或目录非法时返回 ``ok=False`` 且绝不启动子进程。
     """
-    cmd = (command or "").strip()
-    cwd_arg = working_directory or "."
-    if not cmd:
-        return ShellExecResult(
-            ok=False,
-            exit_code=-1,
-            timed_out=False,
-            stdout="",
-            stderr="",
-            cwd=cwd_arg,
-            command="",
-            error="command is empty",
-        )
-
-    try:
-        cwd = resolve_safe(cwd_arg, root=root, settings=settings)
-    except PathSandboxError as exc:
-        return ShellExecResult(
-            ok=False,
-            exit_code=-1,
-            timed_out=False,
-            stdout="",
-            stderr="",
-            cwd=cwd_arg,
-            command=cmd,
-            error=str(exc),
-        )
-
-    with locked_shell(settings=settings):
-        if not cwd.exists():
-            return ShellExecResult(
-                ok=False,
-                exit_code=-1,
-                timed_out=False,
-                stdout="",
-                stderr="",
-                cwd=cwd_arg,
-                command=cmd,
-                error=f"working_directory does not exist: {working_directory}",
-            )
-        if not cwd.is_dir():
-            return ShellExecResult(
-                ok=False,
-                exit_code=-1,
-                timed_out=False,
-                stdout="",
-                stderr="",
-                cwd=cwd_arg,
-                command=cmd,
-                error=f"working_directory is not a directory: {working_directory}",
-            )
-
-        timeout = _timeout_sec(settings, timeout_sec)
-        out_limit = _max_output_chars(settings, max_output_chars)
-        timed_out = False
-        exit_code = -1
-        stdout = ""
-        stderr = ""
-
-        try:
-            completed = subprocess.run(
-                cmd,
-                shell=True,
-                cwd=str(cwd),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
-            exit_code = int(completed.returncode)
-            stdout = completed.stdout or ""
-            stderr = completed.stderr or ""
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            exit_code = -1
-            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else (
-                exc.stdout.decode("utf-8", errors="replace") if exc.stdout else ""
-            )
-            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else (
-                exc.stderr.decode("utf-8", errors="replace") if exc.stderr else ""
-            )
-            stderr = (stderr + f"\n[timed out after {timeout}s]").strip()
-        except OSError as exc:
-            return ShellExecResult(
-                ok=False,
-                exit_code=-1,
-                timed_out=False,
-                stdout="",
-                stderr="",
-                cwd=cwd_arg,
-                command=cmd,
-                error=f"cannot run command: {exc}",
-            )
-
-        stdout, _ = _clip(stdout, out_limit)
-        stderr, _ = _clip(stderr, out_limit)
-        return ShellExecResult(
-            ok=True,
-            exit_code=exit_code,
-            timed_out=timed_out,
-            stdout=stdout,
-            stderr=stderr,
-            cwd=cwd_arg,
-            command=cmd,
-            error=None,
-        )
+    s = settings or get_settings()
+    limits = ExecutionLimits(
+        timeout_sec=_timeout_sec(s, timeout_sec),
+        max_output_chars=_max_output_chars(s, max_output_chars),
+    )
+    req = ExecutionRequest(
+        command=command,
+        working_directory=working_directory or ".",
+        workspace_root=root,
+        env_allowlist=env_allowlist,
+        limits=limits,
+        source=source,
+        task_id=task_id,
+        run_id=run_id,
+        grant_id=grant_id,
+        skip_policy_check=skip_policy_check,
+    )
+    res = execute_command(
+        req,
+        backend=backend,
+        executor=executor,
+        settings=s,
+        approval_store=approval_store,
+    )
+    return ShellExecResult(
+        ok=res.ok,
+        exit_code=res.exit_code,
+        timed_out=res.timed_out,
+        stdout=res.stdout,
+        stderr=res.stderr,
+        cwd=res.cwd,
+        command=res.command,
+        error=res.error,
+        backend=res.backend,
+        exit_reason=res.exit_reason.value,
+        affected_files=list(res.affected_files),
+        events=[e.to_dict() for e in res.events],
+        policy_source=res.policy_source,
+    )
 
 
 def run_shell_safe(
@@ -187,6 +130,7 @@ def run_shell_safe(
     settings: Settings | None = None,
     timeout_sec: float | None = None,
     max_output_chars: int | None = None,
+    skip_policy_check: bool = False,
 ) -> str:
     """
     在沙箱 cwd 下执行 command；返回多行文本（供 Agent 工具阅读）。
@@ -200,6 +144,8 @@ def run_shell_safe(
         settings=settings,
         timeout_sec=timeout_sec,
         max_output_chars=max_output_chars,
+        source=ActionSource.AGENT_TOOL,
+        skip_policy_check=skip_policy_check,
     )
     if not report.ok:
         return f"error: {report.error}"
