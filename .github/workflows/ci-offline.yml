@@ -1,0 +1,88 @@
+name: CI Offline & Integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_integration:
+        description: "显式运行真实外部服务集成测试（需 bge/Qwen/MCP/pgvector 可达，否则失败）"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  offline-core:
+    name: Offline Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+
+      - name: Run Command A (Offline full pytest)
+        shell: bash
+        env:
+          RUN_INTEGRATION: "0"
+          OPENAI_API_KEY: ""
+          DEEPSEEK_API_KEY: ""
+          VEC_DB_URL: ""
+        run: |
+          mkdir -p artifacts/review
+          python -m pytest tests -q -ra --tb=short --junitxml=artifacts/review/results.xml
+
+      - name: Run Command C (EVAL-ENG dry-ref self-check)
+        shell: bash
+        env:
+          RUN_INTEGRATION: "0"
+          OPENAI_API_KEY: ""
+          DEEPSEEK_API_KEY: ""
+        run: |
+          python -m evals.eng.run_eng --dry-ref --no-save
+
+      - name: Upload JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}
+          path: artifacts/review/results.xml
+
+  integration-live:
+    name: Integration (External Services)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_integration == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+
+      - name: Run integration suite (fails if external services are unreachable)
+        env:
+          RUN_INTEGRATION: "1"
+        run: |
+          python -m pytest tests -m integration -q -ra --tb=short

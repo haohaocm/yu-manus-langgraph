@@ -26,7 +26,15 @@ from app.evaluation.tool_failure_feedback import (
 )
 from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.evaluation.verify_loop import update_plan_after_tools_with_eval
-from app.evaluation.verify_task import VerifyTaskResult, verify_edit_evidence, verify_task
+from app.evaluation.verify_task import (
+    VERIFICATION_VALUES,
+    VerificationOutcome,
+    VerificationStatus,
+    VerifyTaskResult,
+    resolve_verification_state,
+    verify_edit_evidence,
+    verify_task,
+)
 
 __all__ = [
     "EvalResult",
@@ -36,6 +44,10 @@ __all__ = [
     "evaluate_tool_batch",
     "update_plan_after_tools_with_eval",
     "VerifyTaskResult",
+    "VerificationOutcome",
+    "VerificationStatus",
+    "VERIFICATION_VALUES",
+    "resolve_verification_state",
     "verify_task",
     "verify_edit_evidence",
     "ErrorClass",

@@ -53,6 +53,8 @@ def build_event_log_from_result(
         "run_end",
         status=result.get("status"),
         end_reason=result.get("end_reason") or "",
+        verification=result.get("verification") or "",
+        verification_reason=result.get("verification_reason") or "",
         steps=result.get("step", 0),
         final_answer=(result.get("final_answer") or "")[:500],
     )
@@ -161,6 +163,8 @@ def take_and_finalize_run_event_log(
         "run_end",
         status=result.get("status"),
         end_reason=result.get("end_reason") or "",
+        verification=result.get("verification") or "",
+        verification_reason=result.get("verification_reason") or "",
         steps=result.get("step", 0),
         final_answer=(result.get("final_answer") or "")[:500],
     )

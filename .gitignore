@@ -65,3 +65,6 @@ artifacts/_extract_html.py
 # CA-4 checkpoints（可删库重置）
 artifacts/checkpoints/*
 !artifacts/checkpoints/.gitkeep
+
+# S0 本地验收日志与 JUnit XML（本地留存，不入库）
+artifacts/review/

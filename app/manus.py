@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from app.config import get_settings
+from app.evaluation.verify_task import resolve_verification_state
 from app.graph.build import build_manus_graph
 from app.graph.checkpointing import (
     get_sqlite_checkpointer,
@@ -247,12 +248,21 @@ def _finish_cancelled_run(
     """
     patch = on_cancelled(reason="user cancelled")
     last_values.update(patch)
+    ver = resolve_verification_state(
+        last_values,
+        status="cancelled",
+        end_reason=patch.get("end_reason") or "user cancelled",
+    )
+    last_values["verification"] = ver.verification
+    last_values["verification_reason"] = ver.reason
     logs: list[str] = list(last_values.get("step_logs") or [])
     # 轻量保留已发生步骤痕迹，便于 UI；不是完整 summarize 节点
     final = "\n".join(logs[-5:]) if logs else ""
     result_for_log = {
         "status": "cancelled",
         "end_reason": patch.get("end_reason") or "user cancelled",
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "step": last_values.get("step", 0),
         "step_logs": logs,
         "messages": last_values.get("messages") or [],
@@ -286,6 +296,8 @@ def _finish_cancelled_run(
     last_values["final_answer"] = final
     state_patch = {
         **patch,
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "final_answer": final,
         "suppressed_run_ids": suppressed,
         "persist_run_done": True,
@@ -302,6 +314,8 @@ def _finish_cancelled_run(
         "task_id": tid,
         "status": "cancelled",
         "end_reason": patch.get("end_reason") or "user cancelled",
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "steps": last_values.get("step", 0),
         "answer": final,
         "final_answer": final,
@@ -337,6 +351,12 @@ def _summarize_node_update(node: str, update: dict[str, Any]) -> dict[str, Any]:
         out["step"] = update.get("step")
     if "end_reason" in update:
         out["end_reason"] = _preview_text(update.get("end_reason"), limit=120)
+    if "verification" in update and update.get("verification"):
+        out["verification"] = str(update.get("verification"))
+    if "verification_reason" in update and update.get("verification_reason"):
+        out["verification_reason"] = _preview_text(
+            update.get("verification_reason"), limit=160
+        )
     if "final_answer" in update and update.get("final_answer"):
         # summarize 正文已由 token 事件推送；此处只留短预览，避免与 answer 三重重复
         limit = 120 if node == "summarize" else 400
@@ -653,11 +673,18 @@ def _run_manus_inner(
             existing_suppressed_run_ids=[],
             existing_committed_run_ids=[],
         )
+        ver = resolve_verification_state(
+            result,
+            status="completed",
+            end_reason=result.get("end_reason") or "",
+        )
         return {
             "answer": result["final_answer"],
             "final_answer": result["final_answer"],
             "status": "completed",
             "end_reason": result.get("end_reason") or "",
+            "verification": ver.verification,
+            "verification_reason": ver.reason,
             "steps": 0,
             "step_logs": list(result.get("step_logs") or []),
             "messages": result.get("messages") or [],
@@ -693,11 +720,18 @@ def _run_manus_inner(
             {"__interrupt__": result.get("__interrupt__")}
         ) or {}
         task_store.mark_finished(tid, status="waiting_hitl")
+        ver_hitl = resolve_verification_state(
+            result,
+            status="waiting_hitl",
+            end_reason="waiting for human approval",
+        )
         return {
             "answer": "",
             "final_answer": "",
             "status": "waiting_hitl",
             "end_reason": "waiting for human approval",
+            "verification": ver_hitl.verification,
+            "verification_reason": ver_hitl.reason,
             "steps": result.get("step", 0),
             "step_logs": list(result.get("step_logs") or []),
             "messages": result.get("messages") or [],
@@ -723,6 +757,12 @@ def _run_manus_inner(
         final = "\n".join(logs) if logs else ""
 
     status = result.get("status", "completed")
+    ver = resolve_verification_state(result, status=str(status))
+    result = {
+        **result,
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
+    }
     # P2：成功路径优先由图内 persist_run 落盘；未标记则兜底（兼容旧图）
     # 原位置：本函数成功返回前的 mark_finished + schedule_flush_events
     if result.get("persist_run_done"):
@@ -754,6 +794,8 @@ def _run_manus_inner(
         "final_answer": final,
         "status": status,
         "end_reason": result.get("end_reason") or "",
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "steps": result.get("step", 0),
         "step_logs": logs,
         "messages": result.get("messages") or [],
@@ -891,12 +933,19 @@ def iter_manus_events(
             existing_suppressed_run_ids=[],
             existing_committed_run_ids=[],
         )
+        ver_early = resolve_verification_state(
+            result,
+            status="completed",
+            end_reason=result.get("end_reason") or "",
+        )
         yield {
             "type": "done",
             "thread_id": tid,
             "task_id": tid,
             "status": "completed",
             "end_reason": result.get("end_reason") or "",
+            "verification": ver_early.verification,
+            "verification_reason": ver_early.reason,
             "steps": 0,
             "answer": result["final_answer"],
             "final_answer": result["final_answer"],
@@ -941,9 +990,12 @@ def iter_manus_events(
             yield ev
     except Exception as exc:  # noqa: BLE001
         task_store.mark_finished(tid, status="error")
+        ver_err = resolve_verification_state(status="error", end_reason=str(exc))
         yield {
             "type": "error",
             "error": str(exc),
+            "verification": ver_err.verification,
+            "verification_reason": ver_err.reason,
             "thread_id": tid,
             "task_id": tid,
             "run_id": rid,
@@ -957,9 +1009,12 @@ def iter_manus_events(
     if not final:
         final = "\n".join(logs) if logs else ""
     status = last_values.get("status", "completed")
+    ver = resolve_verification_state(last_values, status=str(status))
     result_for_log = {
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "step": last_values.get("step", 0),
         "step_logs": logs,
         "messages": last_values.get("messages") or [],
@@ -993,6 +1048,8 @@ def iter_manus_events(
         "task_id": tid,
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
+        "verification": ver.verification,
+        "verification_reason": ver.reason,
         "steps": last_values.get("step", 0),
         "answer": final,
         "final_answer": final,
@@ -1129,6 +1186,10 @@ def iter_manus_hitl_resume(
             "step_logs",
             "plan",
             "end_reason",
+            "last_task_verify",
+            "verification",
+            "verification_reason",
+            "task_type",
             "messages",
         ):
             if key not in last_values or last_values.get(key) in (None, "", [], 0):
@@ -1142,9 +1203,12 @@ def iter_manus_hitl_resume(
     if not final:
         final = "\n".join(logs) if logs else ""
     status = last_values.get("status", "completed")
+    ver_resume = resolve_verification_state(last_values, status=str(status))
     result_for_log = {
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
+        "verification": ver_resume.verification,
+        "verification_reason": ver_resume.reason,
         "step": last_values.get("step", 0),
         "step_logs": logs,
         "messages": last_values.get("messages") or [],
@@ -1177,6 +1241,8 @@ def iter_manus_hitl_resume(
         "task_id": thread_id,
         "status": status,
         "end_reason": last_values.get("end_reason") or "",
+        "verification": ver_resume.verification,
+        "verification_reason": ver_resume.reason,
         "steps": last_values.get("step", 0),
         "answer": final,
         "final_answer": final,

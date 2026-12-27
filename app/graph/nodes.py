@@ -65,9 +65,15 @@ from app.tools.explore_tools import (
 )
 from app.evaluation import (
     VerifyTaskResult,
+    resolve_verification_state,
     update_plan_after_tools_with_eval,
     verify_edit_evidence,
     verify_task,
+)
+from app.evaluation.proof import (
+    attach_tool_proofs,
+    proof_changed_paths,
+    snapshot_workspace_digests,
 )
 from app.evaluation.transient_retry import retry_transient_tool_messages
 from app.evaluation.completion_judge import changed_paths, run_completion_judge
@@ -586,6 +592,12 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
         last_ai = (exec_state.get("messages") or [None])[-1]
         remaining_calls = list(getattr(last_ai, "tool_calls", None) or []) if last_ai else []
 
+        root = get_workspace_root(settings)
+        # S0-T3 VERIFY-PROOF：工具执行前拍工作区内容摘要，执行后比出精确改动（含 Shell / MCP 改写）
+        before_digests = (
+            snapshot_workspace_digests(root) if remaining_calls else None
+        )
+
         if blocked_msgs and not remaining_calls:
             result = {"messages": list(blocked_msgs)}
         else:
@@ -593,7 +605,7 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
                 result = invoke_tool_node_path_aware(
                     base,
                     exec_state,
-                    root=get_workspace_root(settings),
+                    root=root,
                     config=config,
                 )
             else:
@@ -642,6 +654,27 @@ def make_tools_node(tools: list, model: BaseChatModel | None = None):
                 else:
                     rebuilt.append(m)
             messages = rebuilt
+
+        # S0-T3 VERIFY-PROOF：为本轮 ToolMessage 挂载结构化改动清单、检查范围与内容摘要
+        after_digests = (
+            snapshot_workspace_digests(root) if before_digests is not None else None
+        )
+        if tool_msgs:
+            tool_msgs = attach_tool_proofs(
+                tool_msgs,
+                prior_messages=list(state.get("messages") or []),
+                before_digests=before_digests,
+                after_digests=after_digests,
+            )
+            rebuilt_proof: list = []
+            ti = 0
+            for m in messages:
+                if isinstance(m, ToolMessage):
+                    rebuilt_proof.append(tool_msgs[ti])
+                    ti += 1
+                else:
+                    rebuilt_proof.append(m)
+            messages = rebuilt_proof
 
         # CRED-SCORE：统一评估入口（tools 后处理；reason 不背分策）
         cred_patch: list = []
@@ -1024,7 +1057,9 @@ def make_verify_task_node(
         edit_result = None
         turn_messages = _current_turn_messages(list(state.get("messages") or []))
         is_edit_type = str(state.get("task_type") or "") == "edit"
-        wrote_files = changed_paths(turn_messages)
+        wrote_files = list(
+            dict.fromkeys([*changed_paths(turn_messages), *proof_changed_paths(turn_messages)])
+        )
         if (
             bool(settings.verify_edit_gate_enabled)
             and (is_edit_type or wrote_files)
@@ -1119,21 +1154,40 @@ def make_verify_task_node(
         logs.append(
             f"verify_task : passed={result.passed} reason={result.reason}"
         )
-        patch: dict = {
-            "step_logs": logs,
-            "last_task_verify": result.as_dict(),
-            **gate_patch,
-        }
+        effective_end = str(state.get("end_reason") or "").strip()
         if judge_note and result.passed:
-            existing_end = str(state.get("end_reason") or "").strip()
-            patch["end_reason"] = f"{existing_end}；{judge_note}" if existing_end else judge_note
+            effective_end = f"{effective_end}；{judge_note}" if effective_end else judge_note
         if gate_waived and edit_result is not None and result.passed:
-            existing_end = str(state.get("end_reason") or "").strip()
             note = (
                 f"未通过自检（VERIFY-GATE 拦截 {gate_blocks} 次后放行）："
                 f"{edit_result.reason[:300]}"
             )
-            patch["end_reason"] = f"{existing_end}；{note}" if existing_end else note
+            effective_end = f"{effective_end}；{note}" if effective_end else note
+
+        tv_dict = result.as_dict()
+        ver = resolve_verification_state(
+            state,
+            status=str(state.get("status") or "completed"),
+            end_reason=effective_end,
+            last_task_verify=tv_dict,
+            task_type=str(state.get("task_type") or ""),
+            wrote_files=wrote_files,
+            gate_waived=gate_waived,
+            judge_skipped=bool(judge_note),
+            edit_applied=bool(edit_result is not None or wrote_files),
+        )
+        tv_dict["verification"] = ver.verification
+        tv_dict["verification_reason"] = ver.reason
+
+        patch: dict = {
+            "step_logs": logs,
+            "last_task_verify": tv_dict,
+            "verification": ver.verification,
+            "verification_reason": ver.reason,
+            **gate_patch,
+        }
+        if effective_end != str(state.get("end_reason") or "").strip() and result.passed:
+            patch["end_reason"] = effective_end
         if result.passed:
             return patch
 
@@ -1184,6 +1238,15 @@ def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None
         end_reason = state.get("end_reason") or ""
         history = list(state.get("messages") or [])
         turn = _current_turn_messages(history)
+        wrote_files = list(
+            dict.fromkeys([*changed_paths(turn), *proof_changed_paths(turn)])
+        )
+        ver = resolve_verification_state(
+            state,
+            status=str(status),
+            end_reason=str(end_reason),
+            wrote_files=wrote_files,
+        )
 
         user_question = _first_user_question(turn)
         tool_digest = _tool_results_digest(turn)
@@ -1198,7 +1261,9 @@ def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None
                 content=(
                     f"用户问题：\n{user_question}\n\n"
                     f"运行状态：{status}\n"
-                    f"结束原因：{end_reason or '(无)'}\n\n"
+                    f"结束原因：{end_reason or '(无)'}\n"
+                    f"验证状态：{ver.verification}\n"
+                    f"验证说明：{ver.reason}\n\n"
                     f"工具结果摘要：\n{tool_digest}\n\n"
                     f"内部步骤日志（仅供参考，不要照抄格式）：\n{log_text}\n\n"
                     "请写出给用户的最终答复。"
@@ -1225,7 +1290,14 @@ def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None
             ai: AIMessage = llm.invoke(prompt)
             final = _message_content_text(ai.content).strip()
         if not final:
-            final = _fallback_answer(logs, tool_digest, status, end_reason)
+            final = _fallback_answer(
+                logs,
+                tool_digest,
+                status,
+                end_reason,
+                verification=ver.verification,
+                verification_reason=ver.reason,
+            )
         logs.append(f"summarize : {final[:200]}{'…' if len(final) > 200 else ''}")
         return {
             "final_answer": final,
@@ -1233,6 +1305,8 @@ def make_summarize_node(model: BaseChatModel, *, profile_name: str | None = None
             "messages": [AIMessage(content=final)],
             "status": status if status in _TERMINAL_FOR_SUMMARIZE else "completed",
             "end_reason": end_reason,
+            "verification": ver.verification,
+            "verification_reason": ver.reason,
         }
 
     return summarize
@@ -1260,9 +1334,12 @@ def make_persist_run_node(
         user_prompt = first_user_text(state.get("messages") or []) or ""
         status = str(state.get("status") or "completed")
         final_answer = (state.get("final_answer") or "").strip()
+        ver = resolve_verification_state(state, status=status)
         result = {
             "status": status,
             "end_reason": state.get("end_reason") or "",
+            "verification": ver.verification,
+            "verification_reason": ver.reason,
             "step": state.get("step", 0),
             "step_logs": list(state.get("step_logs") or []),
             "messages": list(state.get("messages") or []),
@@ -1402,16 +1479,28 @@ def _tool_results_digest(messages: list, *, max_chars_per_tool: int = 800) -> st
     return "\n".join(lines) if lines else "(本轮未调用工具)"
 
 
-def _fallback_answer(logs: list[str], tool_digest: str, status: str, end_reason: str) -> str:
+def _fallback_answer(
+    logs: list[str],
+    tool_digest: str,
+    status: str,
+    end_reason: str,
+    *,
+    verification: str = "",
+    verification_reason: str = "",
+) -> str:
+    """总结模型返回空文本时的兜底答复，保留运行状态与统一验证结论。"""
+    ver_note = ""
+    if verification in {"failed", "unverified"}:
+        ver_note = f"\n验证状态：{verification}（{verification_reason or '未完成自动化验证'}）"
     if status == "abandoned":
-        return f"目前无法完成该任务。原因：{end_reason or '未说明'}。"
+        return f"目前无法完成该任务。原因：{end_reason or '未说明'}。{ver_note}"
     if status == "budget_exceeded":
-        base = f"已达到步数上限，任务未能完成。{end_reason}"
+        base = f"已达到步数上限，任务未能完成。{end_reason}{ver_note}"
         if tool_digest and tool_digest != "(本轮未调用工具)":
             return f"{base}\n已有工具结果：\n{tool_digest}"
         return base
     if tool_digest and tool_digest != "(本轮未调用工具)":
-        return f"任务状态：{status}\n根据工具结果：\n{tool_digest}"
+        return f"任务状态：{status}{ver_note}\n根据工具结果：\n{tool_digest}"
     if logs:
-        return "\n".join(logs[-3:])
-    return f"已结束（status={status}），但没有可展示的结果。"
+        return "\n".join(logs[-3:]) + ver_note
+    return f"已结束（status={status}），但没有可展示的结果。{ver_note}"

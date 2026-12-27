@@ -101,7 +101,7 @@ body {
   border: 1px solid var(--border); color: var(--muted); background: var(--bg);
 }
 .status-pill.running { color: var(--accent); border-color: var(--accent-dim); }
-.status-pill.hitl { color: var(--warn); border-color: #fde68a; background: #fffbeb; }
+.status-pill.hitl, .status-pill.warn { color: var(--warn); border-color: #fde68a; background: #fffbeb; }
 .status-pill.done { color: var(--ok); }
 .status-pill.error, .status-pill.cancelled { color: var(--danger); }
 .chk, .steps-lab { font-size: 0.75rem; color: var(--muted); }

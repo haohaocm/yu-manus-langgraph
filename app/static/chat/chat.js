@@ -158,9 +158,42 @@
     });
   }
 
-  function setStatus(kind, text) {
+  /** 更新顶部运行状态胶囊，并可选写入悬停说明（如 verification_reason）。 */
+  function setStatus(kind, text, title) {
     el.runStatus.className = "status-pill " + kind;
     el.runStatus.textContent = text;
+    el.runStatus.title = title || "";
+  }
+
+  /** 将终态 status 与统一验证字段 verification 映射为前端胶囊样式与中文文案。 */
+  function formatDoneStatus(data) {
+    const st = String((data && data.status) || "completed");
+    const ver = String((data && data.verification) || "");
+    const reason = String(
+      (data && (data.verification_reason || data.end_reason)) || ""
+    );
+    if (st === "cancelled" || (data && data.cancelled)) {
+      return { kind: "cancelled", label: "已取消 · 未验证", detail: reason };
+    }
+    if (st === "budget_exceeded") {
+      return { kind: "warn", label: "已达上限 · 未验证", detail: reason };
+    }
+    if (st === "abandoned" || st === "error") {
+      return { kind: "error", label: "未完成 · 验证失败", detail: reason };
+    }
+    if (ver === "verified") {
+      return { kind: "done", label: "已完成 · 已验证", detail: reason };
+    }
+    if (ver === "failed") {
+      return { kind: "error", label: "已完成 · 验证失败", detail: reason };
+    }
+    if (ver === "unverified") {
+      return { kind: "warn", label: "已完成 · 未验证", detail: reason };
+    }
+    if (ver === "not_required") {
+      return { kind: "done", label: "已完成 · 无需验证", detail: reason };
+    }
+    return { kind: "done", label: "完成", detail: reason };
   }
 
   function setThread(tid) {
@@ -489,7 +522,14 @@
       return;
     }
     if (t === "done") {
-      setStatus("done", "完成");
+      const doneMeta = formatDoneStatus(data);
+      setStatus(doneMeta.kind, doneMeta.label, doneMeta.detail);
+      if (data.verification || doneMeta.detail) {
+        appendThinkLine(
+          "收尾状态",
+          doneMeta.label + (doneMeta.detail ? " — " + doneMeta.detail : "")
+        );
+      }
       if (data.answer || data.final_answer) {
         const ans = data.answer || data.final_answer || "";
         const cur = turn && turn.answer.textContent.trim();
@@ -501,12 +541,16 @@
       finishTurn();
       setRunning(false);
       closeEs();
-      upsertSession(currentThread, data.answer || data.end_reason || "完成");
+      upsertSession(currentThread, data.answer || data.end_reason || doneMeta.label);
       return;
     }
     if (t === "cancelled") {
-      setStatus("cancelled", "已取消");
-      appendThinkLine("已取消", "");
+      setStatus(
+        "cancelled",
+        "已取消 · 未验证",
+        data.verification_reason || data.reason || "任务已取消，未完成验证"
+      );
+      appendThinkLine("收尾状态", "已取消 · 未验证");
       finishTurn();
       setRunning(false);
       closeEs();

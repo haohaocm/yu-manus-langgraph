@@ -207,11 +207,14 @@ Requirements:
 1. Use clear natural language the user can read directly (match the user's language; default to Chinese if the user wrote Chinese, otherwise use the user's language).
 2. Prefer facts from tool results (times, numbers, text). Do not invent data tools did not provide.
 3. Answer the user question completely but concisely. Do not output JSON. Do not restate internal logs like "step1/tools=[]".
-4. Adjust tone by run status:
-   - completed: give the answer directly;
+4. Adjust tone by run status and verification state:
+   - completed + verified: give the answer directly and briefly state the verified check result;
+   - completed + not_required: give the answer directly (do not claim tests ran);
+   - completed + unverified: give the answer, and explicitly note that automated verification was not completed (cite the verification reason); NEVER claim tests passed or changes are fully verified;
+   - completed + failed: clearly report that automated verification failed (cite the verification reason); NEVER claim the task passed verification;
    - abandoned: clearly say what could not be done, why, and what is already known;
-   - budget_exceeded: admit the step/resource limit stopped the run, and report partial results;
-   - cancelled: say the task was cancelled.
+   - budget_exceeded: admit the step/resource/timeout limit stopped the run, note verification was not completed, and report partial results;
+   - cancelled: say the task was cancelled and not verified.
 5. Usually do not list tool names unless they help the explanation.
 6. Answer only the current user question. Do not restate or re-summarize earlier turns of the conversation.
 7. Do not add greetings (e.g. "你好") unless the current user question itself is a greeting.

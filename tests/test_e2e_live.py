@@ -11,9 +11,11 @@ from app.config import Settings, get_settings
 from app.manus import run_manus
 from app.tools.loader import load_agent_tools
 from app.tools.mcp_client import McpGatewayClient
+from tests.conftest_embed import require_integration
 
 
 def _alive(url: str, timeout: float = 2.0) -> bool:
+    """轻量探测外部 HTTP 依赖是否可达（返回非 5xx 视为存活）。"""
     try:
         r = httpx.get(url, timeout=timeout)
         return r.status_code < 500
@@ -21,20 +23,19 @@ def _alive(url: str, timeout: float = 2.0) -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("RUN_LIVE_E2E", "1") != "1",
-    reason="set RUN_LIVE_E2E=1 to run live tests",
-)
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(scope="module")
 def live_settings():
+    """真实 Qwen + MCP 网关探针：默认离线跳过并说明依赖；显式开启 RUN_INTEGRATION=1 却不可达时直接报错。"""
+    require_integration("Qwen tunnel :18000 and MCP gateway :8090")
     get_settings.cache_clear()
     s = Settings(mcp_enabled=True)
     if not _alive("http://127.0.0.1:18000/v1/models"):
-        pytest.skip("Qwen tunnel 18000 not up")
+        pytest.fail("RUN_INTEGRATION=1 but Qwen tunnel :18000 is not reachable")
     if not _alive("http://127.0.0.1:8090/ping"):
-        pytest.skip("MCP gateway 8090 not up")
+        pytest.fail("RUN_INTEGRATION=1 but MCP gateway :8090 is not reachable")
     return s
 
 

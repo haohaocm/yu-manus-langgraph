@@ -11,11 +11,14 @@ EVAL-ENG 独立判分：不信 Agent 自述，跑完后在本机重新检查工�
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
+import hashlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +72,102 @@ def _iter_files(root: Path) -> dict[str, bytes]:
             continue
         out["/".join(rel_parts)] = p.read_bytes()
     return out
+
+
+@dataclass(frozen=True)
+class FrozenPatch:
+    """
+    运行结束、进入独立评分前冻结的工作区补丁快照与确定性摘要。
+
+    ``patch_digest`` 只依赖相对路径与改动后的文件内容（删除记 ``"deleted"``），
+    与隐藏测试、题目难度标签及运行时间戳无关，便于回放比对。
+    """
+
+    changed_files: list[str]
+    file_digests: dict[str, str]
+    patch_digest: str
+    unified_diff: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """转为可落盘 JSON 的字典（diff 截断避免报告过大）。"""
+        return {
+            "changed_files": list(self.changed_files),
+            "file_digests": dict(self.file_digests),
+            "patch_digest": self.patch_digest,
+            "unified_diff": (self.unified_diff or "")[:8000],
+        }
+
+
+def freeze_patch(original: Path, workdir: Path) -> FrozenPatch:
+    """
+    在独立评分开始前，将 ``workdir`` 相对初始仓库 ``original`` 的所有改动冻结为 ``FrozenPatch``。
+
+    - 忽略 ``_IGNORE_DIRS`` 与 ``.pyc``；
+    - 对新增/修改文件记录 sha256 前 12 位，被删文件记 ``"deleted"``；
+    - 计算按路径排序的 16 位确定性 ``patch_digest`` 与可读 unified diff。
+    """
+    before = _iter_files(original)
+    after = _iter_files(workdir)
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+
+    file_digests: dict[str, str] = {}
+    diff_chunks: list[str] = []
+    h = hashlib.sha256()
+    for rel in changed:
+        old_bytes = before.get(rel)
+        new_bytes = after.get(rel)
+        if new_bytes is None:
+            digest = "deleted"
+        else:
+            digest = hashlib.sha256(new_bytes).hexdigest()[:12]
+        file_digests[rel] = digest
+        h.update(rel.encode("utf-8"))
+        h.update(b"=")
+        h.update(digest.encode("utf-8"))
+        h.update(b"\n")
+
+        # 仅对可按 UTF-8 解码的文本文件生成 unified diff，二进制文件保留摘要即可
+        try:
+            old_lines = (old_bytes or b"").decode("utf-8").splitlines(keepends=True)
+            new_lines = (new_bytes or b"").decode("utf-8").splitlines(keepends=True)
+        except UnicodeDecodeError:
+            diff_chunks.append(f"--- a/{rel}\n+++ b/{rel}\nBinary files differ (digest={digest})\n")
+            continue
+        diff_chunks.extend(
+            difflib.unified_diff(
+                old_lines,
+                new_lines,
+                fromfile=f"a/{rel}",
+                tofile=f"b/{rel}",
+                n=2,
+            )
+        )
+
+    return FrozenPatch(
+        changed_files=changed,
+        file_digests=file_digests,
+        patch_digest=h.hexdigest()[:16],
+        unified_diff="".join(diff_chunks),
+    )
+
+
+def grade_in_isolated_copy(task: EngTask, workdir: Path, answer: str) -> GradeResult:
+    """
+    把冻结后的工作区复制到独立临时目录再执行隐藏判分，并清理评分副本。
+
+    保证隐藏测试（``_eval_hidden/``）与变体覆盖只发生在评分副本内，不污染原运行工作区。
+    """
+    grade_root = Path(tempfile.mkdtemp(prefix=f"grade_{task.id}_"))
+    try:
+        shutil.copytree(
+            workdir,
+            grade_root,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(*_IGNORE_DIRS, "*.pyc"),
+        )
+        return grade(task, grade_root, answer)
+    finally:
+        shutil.rmtree(grade_root, ignore_errors=True)
 
 
 def diff_files(original: Path, workdir: Path) -> list[str]:

@@ -297,9 +297,21 @@
         } else if (t === 'done') {
           hideHitl();
           const cancelled = data.status === 'cancelled' || data.cancelled;
+          const verLabels = {
+            verified: '已验证',
+            failed: '验证失败',
+            unverified: '未验证',
+            not_required: '无需验证',
+          };
+          const verCode = data.verification || '';
+          const verText = verLabels[verCode] || verCode || '-';
+          const verReason = data.verification_reason || data.end_reason || '';
           addEv('done',
             '<span class="tag">' + (cancelled ? '已取消' : '完成') + '</span>状态=' +
-            esc(data.status) + ' 步数=' + esc(data.steps));
+            esc(data.status) + ' 验证=' + esc(verText) +
+            (verCode ? ' (' + esc(verCode) + ')' : '') +
+            ' 步数=' + esc(data.steps) +
+            (verReason ? ' 说明=' + esc(verReason) : ''));
           if (cancelled) {
             answer.textContent = data.answer || data.final_answer || '任务已取消';
           } else {

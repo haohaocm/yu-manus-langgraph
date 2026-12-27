@@ -39,6 +39,9 @@ class ManusState(TypedDict):
     final_answer: str
     # 结束原因（成功说明 / 放弃原因 / 超步说明等）
     end_reason: str
+    # S0-T4 VERIFY-STATE：统一验证结论（verified / failed / unverified / not_required）及原因
+    verification: NotRequired[str]
+    verification_reason: NotRequired[str]
     # 规划：跳过时 plan 为空且 plan_skipped=True
     plan: list[str]
     plan_skipped: bool

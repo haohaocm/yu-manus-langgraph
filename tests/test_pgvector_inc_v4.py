@@ -100,13 +100,15 @@ def test_refresh_calls_dirty_path_sync_not_full_replace(tmp_path: Path) -> None:
     assert "b.txt" not in calls[0][1]
 
 
-@pytest.mark.skipif(
-    not (os.environ.get("VEC_DB_URL") or "").strip(),
-    reason="VEC_DB_URL not set",
-)
+@pytest.mark.integration
 def test_live_dirty_path_keeps_other_rows(tmp_path: Path) -> None:
-    """Live：先写入 a+b，只刷新 a，b 的 chunk_id 仍在 PG。"""
-    dsn = os.environ["VEC_DB_URL"].strip()
+    """集成测试：先写入 a+b，只刷新 a，b 的 chunk_id 仍在 PG；未启用集成跳过，显式启用却缺 VEC_DB_URL 报错。"""
+    from tests.conftest_embed import require_integration
+
+    require_integration("PostgreSQL pgvector (VEC_DB_URL)")
+    dsn = (os.environ.get("VEC_DB_URL") or "").strip()
+    if not dsn:
+        pytest.fail("RUN_INTEGRATION=1 but VEC_DB_URL is not set")
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "a.txt").write_text("alpha_old", encoding="utf-8")

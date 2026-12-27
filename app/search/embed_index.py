@@ -37,6 +37,14 @@ class EmbeddingIndex:
         return len(self.chunks)
 
 
+def _safe_embedder_dim(emb: Embedder) -> int:
+    """安全读取 embedder 维度：空语料未触发首次 ``embed()`` 时避免抛 RuntimeError，返回 0。"""
+    try:
+        return int(getattr(emb, "dim", 0) or 0)
+    except RuntimeError:
+        return 0
+
+
 def build_embedding_index(
     chunks: list[TextChunk] | None = None,
     *,
@@ -45,7 +53,7 @@ def build_embedding_index(
     corpus_dir: Path | str | None = None,
     workspace: Path | None = None,
 ) -> EmbeddingIndex:
-    """切块（或沿用已有）→ embed → 内存索引。"""
+    """切块（或沿用已有）→ embed → 内存索引；空语料时维度记为 0、不触发网络请求。"""
     s = settings or get_settings()
     emb = embedder or get_embedder(s)
     if chunks is None:
@@ -63,7 +71,7 @@ def build_embedding_index(
     vectors = emb.embed(texts) if texts else []
     if len(vectors) != len(chunks):
         raise RuntimeError("embedder returned mismatched vector count")
-    dim = len(vectors[0]) if vectors else int(getattr(emb, "dim", 0) or 0)
+    dim = len(vectors[0]) if vectors else _safe_embedder_dim(emb)
     for v in vectors:
         if len(v) != dim:
             raise ValueError("inconsistent vector dimensions in corpus")
@@ -171,7 +179,7 @@ def search_embedding(
     if top_k < 1:
         raise ValueError("top_k must be >= 1")
     q = (query or "").strip()
-    if not q:
+    if not q or index.size() == 0:
         return []
     emb = embedder or get_embedder(settings)
     qv = emb.embed([q])[0]

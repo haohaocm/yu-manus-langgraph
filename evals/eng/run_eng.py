@@ -72,12 +72,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="只列出题库")
     parser.add_argument("--no-save", action="store_true", help="不落盘报告")
     parser.add_argument(
-        "--route", action="store_true", help="多模型分级路由：按题目难度选 local/cloud"
+        "--route",
+        action="store_true",
+        help="oracle（已知难度对照）：按题库 difficulty 标签选档，默认允许隐藏评分驱动的 low→mid 重跑",
     )
     parser.add_argument(
-        "--no-escalate", action="store_true", help="路由模式下 low 档失败不升级重跑"
+        "--production",
+        action="store_true",
+        help="production（实际入口）：只收任务与可见仓库，自动判档、先冻结补丁再独立评分、禁用评分驱动重试",
+    )
+    parser.add_argument(
+        "--no-escalate",
+        action="store_true",
+        help="oracle（--route）模式下关闭隐藏评分驱动的 low→mid 重跑",
     )
     args = parser.parse_args(argv)
+
+    if args.route and args.production:
+        print("参数冲突：--route（oracle 对照）与 --production（实际入口）不能同时开启")
+        return 2
 
     from evals.eng.report import REPORTS_DIR, build_report, render_markdown, save_report
     from evals.eng.runner import is_quota_error, run_task
@@ -91,22 +104,30 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     mode = "ref" if args.dry_ref else "live"
+    production = bool(args.production) and mode == "live"
     route = bool(args.route) and mode == "live"
+    routed_live = production or route
     model = ""
     llm_profile = ""
     if mode == "live":
-        err = _probe_route_profiles() if route else _probe_qwen()
+        err = _probe_route_profiles() if routed_live else _probe_qwen()
         if err:
             print(f"模型服务不可用（云端查 Key/base_url/额度；本地先跑 ensure_env 并开隧道）：{err}")
             return 2
         from app.config import resolve_model_profile
 
         p = resolve_model_profile()
-        llm_profile = f"route({'+'.join(route_profiles())})" if route else p.name
+        if production:
+            llm_profile = f"production({'+'.join(route_profiles())})"
+        elif route:
+            llm_profile = f"oracle_route({'+'.join(route_profiles())})"
+        else:
+            llm_profile = p.name
         model = str(p.model_name or "").rsplit("/", 1)[-1]
 
+    protocol_label = "production" if production else ("oracle" if route else mode)
     print(
-        f"=== EVAL-ENG mode={mode} profile={llm_profile or '-'} "
+        f"=== EVAL-ENG mode={mode} protocol={protocol_label} profile={llm_profile or '-'} "
         f"tasks={len(tasks)} repeat={args.repeat} ==="
     )
     runs = []
@@ -114,8 +135,15 @@ def main(argv: list[str] | None = None) -> int:
     for task in tasks:
         for attempt in range(1, args.repeat + 1):
             r = run_task(
-                task, mode=mode, attempt=attempt, route=route, escalate=not args.no_escalate
+                task,
+                mode=mode,
+                attempt=attempt,
+                route=route,
+                production=production,
+                escalate=not args.no_escalate,
             )
+            if not r.model_version and model:
+                r.model_version = model
             runs.append(r)
             mark = "PASS" if r.passed else "FAIL"
             steps = r.metrics.get("steps", "-")
@@ -125,12 +153,13 @@ def main(argv: list[str] | None = None) -> int:
                 f" cost=¥{r.metrics.get('route_cost_cny', 0):.4f}"
                 f" cloud={r.metrics.get('route_cloud_calls', 0)}"
                 f" local={r.metrics.get('route_local_calls', 0)}"
-                if route
+                if routed_live
                 else ""
             )
             print(
                 f"[{mark}] {task.id} #{attempt} steps={steps} "
-                f"t={r.metrics.get('elapsed_s')}s status={r.status or '-'}{route_info}"
+                f"t={r.metrics.get('elapsed_s')}s status={r.status or '-'} "
+                f"ver={r.verification or '-'} patch={r.patch_digest[:8] or '-'}{route_info}"
                 + (f" fail={r.failure_category}:{fails}" if not r.passed else ""),
                 flush=True,
             )
@@ -142,9 +171,10 @@ def main(argv: list[str] | None = None) -> int:
         if aborted:
             break
 
+    report_mode = "live_production" if production else ("live_route" if route else mode)
     report = build_report(
         runs,
-        mode="live_route" if route else mode,
+        mode=report_mode,
         repeat=args.repeat,
         model=model,
         llm_profile=llm_profile,

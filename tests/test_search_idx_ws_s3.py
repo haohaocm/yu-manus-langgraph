@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.config import Settings
 from app.search.chunking import chunk_workspace
 from app.search.hybrid import build_and_save_hybrid, build_hybrid_index, search_hybrid
@@ -62,8 +64,9 @@ def test_s3_offline_save_manifest_with_fake_embedder(tmp_path: Path) -> None:
         print(f"{i}. score={h.score:.4f} path={h.path}:{h.start_line}-{h.end_line}")
 
 
+@pytest.mark.integration
 def test_s3_sample_forge_hybrid_save_and_search(tmp_path: Path) -> None:
-    """对 sample_forge 建 hybrid，落盘，检索「忽略目录 / ignore」应命中相关 path。"""
+    """集成测试：用真实 bge 对 sample_forge 建 hybrid，落盘并检索「忽略目录 / ignore」。"""
     emb = require_bge_embedder()
     forge = Path("artifacts/corpus/sample_forge").resolve()
     assert forge.is_dir()

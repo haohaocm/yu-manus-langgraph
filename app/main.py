@@ -63,6 +63,8 @@ class AgentRunResponse(BaseModel):
     final_answer: str = ""
     status: str
     end_reason: str = ""
+    verification: str = "not_required"
+    verification_reason: str = ""
     steps: int
     step_logs: list[str]
     session_id: str | None = None
@@ -415,6 +417,8 @@ def agent_run_get_help(
             final_answer=result.get("final_answer") or result["answer"],
             status=result["status"],
             end_reason=result.get("end_reason") or "",
+            verification=result.get("verification") or "not_required",
+            verification_reason=result.get("verification_reason") or "",
             steps=result["steps"],
             step_logs=result["step_logs"],
             session_id=tid,
@@ -483,6 +487,8 @@ def agent_run(body: AgentRunRequest) -> AgentRunResponse:
         final_answer=result.get("final_answer") or result["answer"],
         status=result["status"],
         end_reason=result.get("end_reason") or "",
+        verification=result.get("verification") or "not_required",
+        verification_reason=result.get("verification_reason") or "",
         steps=result["steps"],
         step_logs=result["step_logs"],
         session_id=out_tid,

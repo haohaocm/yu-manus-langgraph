@@ -77,13 +77,15 @@ def test_upsert_delete_count_with_mock() -> None:
         assert store.count("ws_test") == 3
 
 
-@pytest.mark.skipif(
-    not (os.environ.get("VEC_DB_URL") or "").strip(),
-    reason="VEC_DB_URL not set; skip live pgvector smoke",
-)
+@pytest.mark.integration
 def test_live_upsert_delete_search() -> None:
-    """真连 manus_vec：写入 2 块 → count=2 → 删 path → count=1 → search。"""
-    dsn = os.environ["VEC_DB_URL"].strip()
+    """集成测试：真连 manus_vec 写入/删除/检索；未启用集成跳过，显式启用却缺 VEC_DB_URL 报错。"""
+    from tests.conftest_embed import require_integration
+
+    require_integration("PostgreSQL pgvector (VEC_DB_URL)")
+    dsn = (os.environ.get("VEC_DB_URL") or "").strip()
+    if not dsn:
+        pytest.fail("RUN_INTEGRATION=1 but VEC_DB_URL is not set")
     store = PgVectorStore(dsn, dim=1024)
     wid = "v2_pytest_smoke"
 
