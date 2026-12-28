@@ -1,0 +1,13 @@
+{
+  "id": "kv_cas_atomic",
+  "title": "KV Compare-And-Swap 哨兵与版本号递增",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "kvstore_mini",
+  "license": "MIT",
+  "pre_fix_commit": "a1b2c3d403",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 kvstore/cas.py 中的 CASStore：\n1. 使用 MISSING 哨兵区分「键不存在」与「值为 None」；\n2. compare_and_swap(key, expected, new_value) 成功时返回 (True, new_version)，失败返回 (False, current_version)；\n3. 仅当匹配成功时写入并使版本号 +1（新建键版本号从 1 开始，不存在键当前版本号为 0）。"
+}

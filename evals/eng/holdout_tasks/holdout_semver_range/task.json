@@ -1,0 +1,13 @@
+{
+  "id": "holdout_semver_range",
+  "title": "独立保留题：SemVer Caret/Tilde 区间匹配",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "holdout",
+  "repo_name": "semver_range_kit",
+  "license": "MIT",
+  "pre_fix_commit": "5566eeff01",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "实现 semverkit/matcher.py 中 satisfies(version: str, spec: str) -> bool：\n1. 支持 '^X.Y.Z'（主版本>=1 时锁主版本，0.Y.Z 且 Y>=1 时锁 0.Y，0.0.Z 精确匹配）与 '~X.Y.Z'（锁 X.Y）；\n2. 含 pre-release 后缀（如 1.2.3-alpha.1）默认不匹配不含 pre-release 的范围。"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "holdout_csv_dialect",
+  "title": "独立保留题：RFC4180 CSV 引号转义解析",
+  "difficulty": "medium",
+  "category": "bugfix",
+  "suite": "holdout",
+  "repo_name": "csv_dialect_kit",
+  "license": "MIT",
+  "pre_fix_commit": "1122aabb01",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 csvkit/parser.py 中 parse_csv_line(line: str) -> list[str]：\n1. 正确处理双引号包裹字段里的逗号与转义双引号（\"\" -> \"）；\n2. 未闭合引号抛 ValueError。"
+}

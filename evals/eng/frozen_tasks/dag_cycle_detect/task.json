@@ -1,0 +1,13 @@
+{
+  "id": "dag_cycle_detect",
+  "title": "DAG 拓扑排序环检测与确定性顺序",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "taskflow_dag",
+  "license": "MIT",
+  "pre_fix_commit": "e5f6a7b801",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 taskflow/topo.py 中 toposort(deps: dict[str, list[str]]) -> list[str]：\n1. deps[node] 表示 node 依赖的前置节点列表，输出按字典序稳定的合法拓扑顺序；\n2. 存在依赖环时必须抛出 CycleError（且异常消息包含环中节点名）。"
+}

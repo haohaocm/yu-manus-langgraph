@@ -1,0 +1,13 @@
+{
+  "id": "dag_cancel_summary",
+  "title": "DAG 协作取消令牌与完整状态汇总",
+  "difficulty": "hard",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "taskflow_dag",
+  "license": "MIT",
+  "pre_fix_commit": "e5f6a7b805",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "完善 taskflow/cancel.py 中 CancelToken 与 run_cancellable_dag(deps, runners, token)：\n1. 每个节点启动前检查 token.cancelled，若已取消则不再执行并将当前及剩余未启动节点全部标为 'CANCELLED'；\n2. 返回 RunSummary(statuses, succeeded, failed, skipped, cancelled)，四项计数之和必须等于总节点数；\n3. 上游失败的下游仍标 'SKIPPED'（若未先被取消）。"
+}

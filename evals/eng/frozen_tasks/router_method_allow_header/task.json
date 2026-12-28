@@ -1,0 +1,13 @@
+{
+  "id": "router_method_allow_header",
+  "title": "HTTP 405 Method Not Allowed 与 Allow/OPTIONS 处理",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "http_router_kit",
+  "license": "MIT",
+  "pre_fix_commit": "c9d0e1f203",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "完善 router/dispatch.py 中 Router.dispatch(method, path)：\n1. 路径不存在返回 (404, {}, 'Not Found')；\n2. 路径存在但方法不支持返回 (405, {'Allow': '...'}, 'Method Not Allowed')，Allow 头列出该路径支持的方法（含 OPTIONS，按字母序逗号+空格分隔）；\n3. 请求 OPTIONS 且未显式注册时返回 (204, {'Allow': '...'}, '')。"
+}

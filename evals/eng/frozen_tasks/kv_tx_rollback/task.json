@@ -1,0 +1,13 @@
+{
+  "id": "kv_tx_rollback",
+  "title": "KV 乐观事务回滚与写冲突检测",
+  "difficulty": "hard",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "kvstore_mini",
+  "license": "MIT",
+  "pre_fix_commit": "a1b2c3d405",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 kvstore/tx.py 中的 TransactionalKV 与 Transaction：\n1. 事务内 set/delete 仅在缓冲可见，rollback() 或 with 块抛异常不得污染主存储；\n2. 事务 get() 优先读自身缓冲（含缓冲删除），并记录读集版本号；\n3. commit() 检查读集与写集涉及键的版本号是否被并发事务改动，若有冲突抛 ConflictError 且不部分写入。"
+}

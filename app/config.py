@@ -245,6 +245,10 @@ class Settings(BaseSettings):
     read_before_edit_enabled: bool = True
     # RBE-STALE：读 / 写之后文件指纹变了（run_shell 或外部改过）也拦，要求重读；false=只查是否读过
     read_before_edit_stale_check: bool = True
+    # S5-T3 RBE-RELAX（试验开关，默认关闭）：仅对未读过且唯一精确命中的 str_replace(replace_all=False) 放宽先读约束
+    read_before_edit_relax_unique_str_replace: bool = False
+    # S5-T1 ROUTE-AUTO（试验开关，默认关闭）：运行期仅按可见失败/自检/剩余预算自动升档
+    route_auto_escalation_enabled: bool = False
     # LOCAL-ESCAPE：str_replace 的 old 找不到且疑似双重转义（字面 \n、无真换行）时还原一层再匹配；false=只报错提示
     str_replace_unescape_enabled: bool = True
     # STR-REPLACE-DIFF-HINT：str_replace 找不到 old 时逐行比对，报「第几行漏抄 / 不同」；false=只给最像的一行
@@ -369,6 +373,10 @@ class Settings(BaseSettings):
     workspace_storage_dir: str = "artifacts/workspaces"
     workspace_prefer_git_worktree: bool = True
     workspace_default_ttl_sec: int = 7 * 24 * 3600
+
+    # S4-T0～T5 长任务恢复、持久化事件流与可观测性配置（增量 SQLite，不影响旧 checkpoint）
+    runtime_events_sqlite_path: str = "artifacts/runtime/run_events.sqlite"
+    run_resume_protocol_enabled: bool = True
 
     # ERR-1：工具契约失败摘要回喂（默认开；false 则不写 last_tool_errors / 不拼块）
     tool_failure_feedback_enabled: bool = True

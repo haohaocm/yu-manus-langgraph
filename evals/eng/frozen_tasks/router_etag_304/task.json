@@ -1,0 +1,13 @@
+{
+  "id": "router_etag_304",
+  "title": "HTTP ETag 生成与 If-None-Match 304 协商",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "http_router_kit",
+  "license": "MIT",
+  "pre_fix_commit": "c9d0e1f204",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "实现 router/etag.py 中 serve_with_etag(body: bytes, if_none_match: str | None = None)：\n1. 计算强 ETag：双引号包裹 body 的 sha256 前 16 位十六进制（如 '\"abcdef...\"'）；\n2. 若 if_none_match 含 '*' 或与 ETag 匹配（允许逗号分隔多值及弱标记 W/ 前缀比较），返回 (304, {'ETag': etag}, b'')；\n3. 否则返回 (200, {'ETag': etag}, body)。"
+}

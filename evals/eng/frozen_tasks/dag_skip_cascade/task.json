@@ -1,0 +1,13 @@
+{
+  "id": "dag_skip_cascade",
+  "title": "DAG 上游失败下游级联跳过",
+  "difficulty": "medium",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "taskflow_dag",
+  "license": "MIT",
+  "pre_fix_commit": "e5f6a7b804",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 taskflow/executor.py 中 execute_dag(deps, runners)：\n1. 按拓扑序执行每个节点的 runner()，成功标 'SUCCEEDED'，抛异常标 'FAILED'；\n2. 若节点的任一上游为 'FAILED' 或 'SKIPPED'，该节点不得调用其 runner()，直接标 'SKIPPED'；\n3. 无关独立分支照常执行，返回 dict[str, str]。"
+}

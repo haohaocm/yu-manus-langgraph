@@ -1,0 +1,13 @@
+{
+  "id": "router_group_middleware",
+  "title": "路由组前缀规范化与洋葱中间件顺序",
+  "difficulty": "medium",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "http_router_kit",
+  "license": "MIT",
+  "pre_fix_commit": "c9d0e1f202",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 router/group.py：\n1. join_path(prefix, sub) 规范拼接路径，避免双斜杠并保留前导单斜杠；\n2. apply_middlewares(middlewares, handler) 按洋葱模型顺序执行：middlewares=[m1, m2] 时进入顺序 m1 -> m2 -> handler，退出顺序 m2 -> m1。"
+}

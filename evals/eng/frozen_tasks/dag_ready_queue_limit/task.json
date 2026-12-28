@@ -1,0 +1,13 @@
+{
+  "id": "dag_ready_queue_limit",
+  "title": "DAG 并发度上限批次调度",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "taskflow_dag",
+  "license": "MIT",
+  "pre_fix_commit": "e5f6a7b802",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "实现 taskflow/scheduler.py 中 schedule_batches(deps, max_concurrency)：\n1. 每批最多调度 max_concurrency 个已满足所有前置依赖的节点，按节点名升序选取；\n2. max_concurrency < 1 抛 ValueError；返回批次列表 list[list[str]]。"
+}

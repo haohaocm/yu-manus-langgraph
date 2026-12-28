@@ -1,0 +1,13 @@
+{
+  "id": "router_path_params",
+  "title": "HTTP 路由路径参数类型解析与校验",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "http_router_kit",
+  "license": "MIT",
+  "pre_fix_commit": "c9d0e1f201",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 router/params.py 中 match_pattern(pattern, path) -> dict | None：\n1. 支持 {name}（默认 str）与 {name:int}（必须为非负整数并转为 int）；\n2. 类型不匹配（如 /users/abc 对 /users/{id:int}）或段数不一致返回 None。"
+}

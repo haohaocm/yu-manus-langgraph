@@ -1,5 +1,6 @@
 """READ-BEFORE-EDIT：修改 / 覆盖已存在文件前，要求本轮已读过（或自己写过）该文件，防止盲写；
-RBE-STALE：且读 / 写之后文件没被 run_shell 或外部改过（比对工具结果里的 ``sha=`` 指纹）。"""
+RBE-STALE：且读 / 写之后文件没被 run_shell 或外部改过（比对工具结果里的 ``sha=`` 指纹）；
+S5-T3 RBE-RELAX（试验开关，默认关闭）：仅对未读过且加锁复核唯一精确命中的 ``str_replace`` 放行。"""
 
 from __future__ import annotations
 
@@ -10,7 +11,9 @@ from typing import Any, Sequence
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app.config import Settings, get_settings
-from app.tools.file_fingerprint import fingerprint_file, parse_sha_field
+from app.tools.file_fingerprint import fingerprint_bytes, fingerprint_file, parse_sha_field
+from app.tools.fs_write import register_rbe_expected_sha
+from app.tools.path_lock import locked_write
 from app.tools.path_sandbox import resolve_safe
 
 # 受守卫约束的写入工具（会改动已有内容）
@@ -83,6 +86,44 @@ def _last_fingerprints(turn_messages: Sequence[Any], root: Path) -> dict[Path, s
     return known
 
 
+def _try_relax_unique_str_replace(
+    target: Path,
+    args: dict[str, Any],
+    settings: Settings,
+) -> tuple[bool, str, str | None]:
+    """
+    S5-T3 RBE-RELAX 加锁预检：仅在 ``replace_all=False`` 且 ``old`` 在当前文件中恰好唯一精确命中 1 次时放行。
+
+    返回 ``(是否放行, 拒绝原因, 预检指纹)``。加写锁读取并登记指纹，确保后续落盘前能检测并发改写。
+    """
+    if bool(args.get("replace_all", False)):
+        return False, "replace_all=true is not eligible for RBE-RELAX", None
+    old = args.get("old")
+    if not isinstance(old, str) or not old:
+        return False, "old must be a non-empty string for RBE-RELAX", None
+
+    with locked_write([target], settings=settings):
+        if not target.is_file():
+            return False, "target is not a regular file", None
+        try:
+            raw = target.read_bytes()
+        except OSError as exc:
+            return False, f"cannot read target: {exc}", None
+        if b"\x00" in raw[:8000]:
+            return False, "binary file is not eligible for RBE-RELAX", None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return False, "non-UTF-8 file is not eligible for RBE-RELAX", None
+
+        count = text.count(old)
+        if count != 1:
+            return False, f"expected 1 exact match for RBE-RELAX, found {count}", None
+        sha = fingerprint_bytes(raw)
+        register_rbe_expected_sha(target, sha)
+        return True, "", sha
+
+
 def block_unread_edits(
     state: dict,
     *,
@@ -93,15 +134,14 @@ def block_unread_edits(
     """
     摘掉末条 AIMessage 里「改动本轮未读过的已存在文件」的 ``str_replace`` / ``write_file`` 调用。
 
-    判定（对每个写入调用）：目标不存在（新建）→ 放行；本轮没成功读过也没成功写过 → 拦（未读）；
-    已知但开关 ``read_before_edit_stale_check`` 开、且最后一次已知指纹与当前文件指纹不同 → 拦（RBE-STALE：
-    读 / 写之后被 run_shell 或外部改过）；记录里没有指纹时放行（无法判断，不误拦）；其余放行。
-    同一条 AI 消息里的 ``read_file`` 不算读过（改动内容写于看到读取结果之前，仍是盲写）；
-    同批对同一文件的多个编辑都按执行前的文件判断。拦截回喂 ``error: read_before_edit: …``。
-
-    ``turn_messages`` 为本轮消息（不含末条待执行的 AI 消息也可）；返回值与
-    ``block_disallowed_tool_calls`` 同形：``(供执行的 state 副本, 拦截 ToolMessage, 被拦路径)``；
-    开关 ``read_before_edit_enabled`` 关或无拦截时 state 原样、后两项为空。
+    判定（对每个写入调用）：
+    - 目标不存在（新建）→ 放行；
+    - 本轮没成功读过也没成功写过：
+      - 若试验开关 ``read_before_edit_relax_unique_str_replace`` 开启且为 ``str_replace(replace_all=False)``：
+        加锁复核当前文件恰好唯一精确命中 1 次并登记预期指纹后放行；否则拦截（重复命中/未命中均不放行）；
+      - ``write_file``（整文件覆盖）或开关关闭 → 强制拦截；
+    - 本轮已知但 ``read_before_edit_stale_check`` 开且指纹已变化 → 强制拦截（RBE-STALE，绝不放宽）；
+    - 其余放行。
     """
     s = settings or get_settings()
     if not bool(getattr(s, "read_before_edit_enabled", True)):
@@ -118,6 +158,7 @@ def block_unread_edits(
     prior = [m for m in turn_messages if m is not last]
     known = _last_fingerprints(prior, root)
     check_stale = bool(getattr(s, "read_before_edit_stale_check", True))
+    relax_unique = bool(getattr(s, "read_before_edit_relax_unique_str_replace", False))
     kept: list = []
     blocked_msgs: list[ToolMessage] = []
     blocked_paths: list[str] = []
@@ -133,10 +174,21 @@ def block_unread_edits(
             kept.append(call)
             continue
         if target not in known:
-            reason = (
-                f"{BLOCK_PREFIX} {raw} exists but was not read in this turn; "
-                "call read_file on it first, then retry the edit based on its real content."
-            )
+            if relax_unique and name == "str_replace" and isinstance(args, dict):
+                ok_relax, detail, _ = _try_relax_unique_str_replace(target, args, s)
+                if ok_relax:
+                    kept.append(call)
+                    continue
+                reason = (
+                    f"{BLOCK_PREFIX} {raw} exists but was not read in this turn "
+                    f"(RBE-RELAX rejected: {detail}); "
+                    "call read_file on it first, then retry the edit based on its real content."
+                )
+            else:
+                reason = (
+                    f"{BLOCK_PREFIX} {raw} exists but was not read in this turn; "
+                    "call read_file on it first, then retry the edit based on its real content."
+                )
         else:
             expected = known[target]
             if not check_stale or expected is None or fingerprint_file(target) == expected:

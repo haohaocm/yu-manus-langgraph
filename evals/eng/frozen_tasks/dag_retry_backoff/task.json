@@ -1,0 +1,13 @@
+{
+  "id": "dag_retry_backoff",
+  "title": "DAG 节点指数退避重试与异常分类",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "taskflow_dag",
+  "license": "MIT",
+  "pre_fix_commit": "e5f6a7b803",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 taskflow/retry.py 中 run_with_retry(fn, max_retries=2, base_delay=0.5, max_delay=5.0, retryable=(TransientError,), sleep_fn=None)：\n1. 仅对 retryable 异常重试，最多重试 max_retries 次（总计最多 max_retries+1 次调用）；\n2. 第 k 次重试（从 0 起算）延迟为 min(max_delay, base_delay * (2 ** k)) 并传给 sleep_fn；\n3. 非 retryable 异常立即上抛，不调用 sleep_fn。"
+}

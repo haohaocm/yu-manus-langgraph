@@ -1,0 +1,13 @@
+{
+  "id": "router_static_over_wildcard",
+  "title": "路由匹配确定性优先级：静态 > 参数 > 通配",
+  "difficulty": "hard",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "http_router_kit",
+  "license": "MIT",
+  "pre_fix_commit": "c9d0e1f205",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 router/priority.py 中 PriorityRouter：\n1. 支持静态段（如 /files/latest）、单段参数（/files/{name}）和末尾多段通配（/files/{rest:path}）；\n2. 无论注册顺序如何，resolve(path) 必须按优先级选择最具体匹配：静态段 > 参数段 > 通配段；\n3. 返回 (route_name, params) 或 None。"
+}

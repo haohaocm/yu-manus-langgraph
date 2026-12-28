@@ -1,0 +1,13 @@
+{
+  "id": "kv_prefix_scan_order",
+  "title": "KV 前缀扫描字典序与 limit 边界",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "kvstore_mini",
+  "license": "MIT",
+  "pre_fix_commit": "a1b2c3d402",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 kvstore/scan.py 中 scan(store, prefix='', limit=None)：\n1. 返回按 key 字典序排列的 [(key, value), ...]；\n2. limit=0 返回空列表；limit<0 抛 ValueError；limit=None 返回全部匹配项。"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "kv_snapshot_roundtrip",
+  "title": "KV 快照序列化保留剩余 TTL 与校验和",
+  "difficulty": "medium",
+  "category": "feature",
+  "suite": "frozen",
+  "repo_name": "kvstore_mini",
+  "license": "MIT",
+  "pre_fix_commit": "a1b2c3d404",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "完善 kvstore/snapshot.py：\n1. dump_snapshot(entries, now) 序列化未过期条目，记录每条剩余 TTL（remaining_ttl，可为 None）并写入 sha256 checksum；\n2. load_snapshot(raw, now) 必须先验证 checksum，校验失败抛 ValueError；校验通过按 now + remaining_ttl 恢复新过期时间戳。"
+}

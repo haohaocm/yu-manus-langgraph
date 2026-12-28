@@ -67,6 +67,12 @@ def main(argv: list[str] | None = None) -> int:
     """跑题、打印逐题结果、落盘报告；返回题级未通过数（0 = 全过）。"""
     parser = argparse.ArgumentParser(description="EVAL-ENG engineering task suite")
     parser.add_argument("--cases", default="", help="逗号分隔的题目 id")
+    parser.add_argument(
+        "--suite",
+        default="regression",
+        choices=("regression", "frozen", "holdout", "all"),
+        help="选择评测题集：regression(原12题默认) / frozen(S5冻结15题) / holdout(保留集) / all",
+    )
     parser.add_argument("--repeat", type=int, default=1, help="每题尝试次数")
     parser.add_argument("--dry-ref", action="store_true", help="用参考答案代替 Agent")
     parser.add_argument("--list", action="store_true", help="只列出题库")
@@ -97,10 +103,10 @@ def main(argv: list[str] | None = None) -> int:
     from evals.eng.tasks import load_tasks
 
     ids = [c.strip() for c in args.cases.split(",") if c.strip()]
-    tasks = load_tasks(ids or None)
+    tasks = load_tasks(ids or None, suite=args.suite)
     if args.list:
         for t in tasks:
-            print(f"{t.id:28s} {t.difficulty:6s} {t.category:10s} {t.title}")
+            print(f"{t.id:28s} {t.suite:10s} {t.difficulty:6s} {t.category:10s} {t.title}")
         return 0
 
     mode = "ref" if args.dry_ref else "live"

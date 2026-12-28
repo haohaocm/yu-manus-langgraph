@@ -1,0 +1,13 @@
+{
+  "id": "holdout_cron_next",
+  "title": "独立保留题：Cron 字段集合展开",
+  "difficulty": "hard",
+  "category": "feature",
+  "suite": "holdout",
+  "repo_name": "cron_expr_kit",
+  "license": "MIT",
+  "pre_fix_commit": "3344ccdd01",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "实现 cronkit/field.py 中 expand_field(expr, min_val, max_val) -> list[int]：\n1. 支持 '*', '*/n', 'a-b', 'a-b/n', 逗号组合与单值；\n2. 返回去重升序整数列表；越界或步长 <=0 抛 ValueError。"
+}

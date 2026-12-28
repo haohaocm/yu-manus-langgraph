@@ -11,9 +11,11 @@ LG-4 系统性验证脚本：环境探针 + 离线 pytest + 终态语义场景 +
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -256,7 +258,207 @@ def run_semantic_scenarios() -> dict[str, Any]:
         }
     )
 
-    return {"ok": all(c["ok"] for c in cases), "cases": cases}
+    # S4-T6（LG-4c）：纯文本无工具 completed 场景与逐节点编排轨迹
+    lg4c = run_lg4c_plain_text_scenario()
+    cases.append(
+        {
+            "name": "lg4c_plain_text_completed",
+            "ok": lg4c["ok"],
+            "status": lg4c["status"],
+            "tool_event_count": lg4c["tool_event_count"],
+            "checkpoint_count": len(lg4c["checkpoints"]),
+            "answer_preview": (lg4c.get("answer") or "")[:120],
+        }
+    )
+
+    return {"ok": all(c["ok"] for c in cases), "cases": cases, "lg4c_walkthrough": lg4c}
+
+
+def run_lg4c_plain_text_scenario(
+    checkpoint_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """
+    S4-T6（LG-4c）：纯文本 completed 教学场景。
+
+    构造无工具调用的直接回答，验证：
+    1. 终态为 ``completed`` 且工具节点/工具事件数为 0；
+    2. 逐 checkpoint 标注消息角色、状态合并规则（``add_messages`` vs 覆盖键）、
+       路由边与 checkpoint 快照序号，便于对照理解 LangGraph 编排。
+    """
+    sys.path.insert(0, str(ROOT))
+    from langchain_core.messages import AIMessage
+
+    from app.config import get_settings
+    from app.graph.checkpointing import reset_checkpointer_singleton_for_tests
+    from app.manus import read_thread_history, run_manus
+    from app.tools.local_tools import get_phase1_tools
+    from tests.test_phase1_manus_graph import ScriptedChatModel
+
+    tools = get_phase1_tools()
+    s = get_settings()
+    responses: list[AIMessage] = []
+    if bool(getattr(s, "query_rewrite_enabled", True)):
+        responses.append(
+            AIMessage(
+                content='{"rewritten_query":"用一句话解释什么是幂等性","need_clarify":false,"confidence":"high"}'
+            )
+        )
+    # reason（无 tool_call 纯文本）-> summarize
+    responses.extend(
+        [
+            AIMessage(content="幂等性是指同一请求执行一次与执行多次产生的系统状态结果相同。"),
+            AIMessage(content="幂等性：同一请求重复执行多次，最终系统状态保持一致。"),
+        ]
+    )
+    model = ScriptedChatModel(responses=responses)
+
+    tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
+    if checkpoint_path is None:
+        tmp_dir_obj = tempfile.TemporaryDirectory(prefix="lg4c_")
+        ckpt = Path(tmp_dir_obj.name) / "lg4c.sqlite"
+    else:
+        ckpt = Path(checkpoint_path).resolve()
+
+    reset_checkpointer_singleton_for_tests()
+    try:
+        out = run_manus(
+            "用一句话解释什么是幂等性",
+            model=model,
+            max_steps=4,
+            tools=tools,
+            use_checkpoint=True,
+            checkpoint_path=str(ckpt),
+        )
+        tid = str(out.get("thread_id") or "")
+        history = read_thread_history(tid, checkpoint_path=str(ckpt)) if tid else []
+
+        # 统计工具事件（排除 tools=[] / tool_calls=0，并核验 checkpoint 中无 ToolMessage）
+        step_logs = list(out.get("step_logs") or [])
+        tool_events = [
+            x
+            for x in step_logs
+            if (
+                "tool_result" in str(x).lower()
+                or (
+                    "tools=" in str(x).lower()
+                    and "tools=[]" not in str(x).lower()
+                    and "tool_calls=0" not in str(x).lower()
+                )
+            )
+        ]
+        # 逐 checkpoint 倒序（按时间从早到晚）标注角色、状态合并与路由边
+        annotated: list[dict[str, Any]] = []
+        ordered_hist = list(reversed(history))
+        tool_msg_count = 0
+        for idx, snap in enumerate(ordered_hist):
+            vals = snap.get("values") or {}
+            roles = list(snap.get("message_roles") or [])
+            if not roles and isinstance(vals.get("messages"), list):
+                roles = [type(m).__name__ for m in vals["messages"]]
+            tool_msg_count += sum(1 for r in roles if "ToolMessage" in str(r))
+            nxt = list(snap.get("next") or [])
+            annotated.append(
+                {
+                    "step_index": idx,
+                    "checkpoint_id": snap.get("checkpoint_id"),
+                    "next_nodes": nxt,
+                    "routing_edge": " -> ".join(nxt) if nxt else "END",
+                    "message_roles": roles,
+                    "message_count": snap.get("message_count", len(roles)),
+                    "status": vals.get("status") or snap.get("status"),
+                    "state_merge_note": (
+                        "messages 经 add_messages 追加合并；status/step_count/verification 按键覆盖更新"
+                    ),
+                }
+            )
+
+        total_tool_events = len(tool_events) + tool_msg_count
+        ver_state = out.get("verification") or out.get("verification_state")
+        ok = (
+            out.get("status") == "completed"
+            and total_tool_events == 0
+            and bool(out.get("answer"))
+            and "幂等性" in str(out.get("answer"))
+            and len(annotated) >= 1
+        )
+        return {
+            "ok": ok,
+            "thread_id": tid,
+            "status": out.get("status"),
+            "verification_state": ver_state,
+            "answer": out.get("answer"),
+            "tool_event_count": total_tool_events,
+            "step_logs": step_logs,
+            "checkpoints": annotated,
+        }
+    finally:
+        reset_checkpointer_singleton_for_tests()
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
+
+
+def run_lg4b_live_probe(
+    *,
+    enabled: bool = False,
+    model_url: str = "http://127.0.0.1:18000/v1/models",
+    api_url: str = "http://127.0.0.1:8200/agent/run",
+) -> dict[str, Any]:
+    """
+    S4-T6（LG-4b）：显式启用的真模型调用与节点输入/输出轨迹解释。
+
+    未显式开启或真模型服务不可达时，明确单列 ``verification_state="unverified"``，绝不假绿。
+    """
+    if not enabled:
+        return {
+            "enabled": False,
+            "attempted": False,
+            "ok": False,
+            "verification_state": "unverified",
+            "reason": "未显式启用 --live-lg4b（离线默认不发起真模型调用）",
+            "node_explanations": [],
+        }
+
+    m_ok, m_detail = _http_get(model_url, timeout=3.0)
+    if not m_ok:
+        return {
+            "enabled": True,
+            "attempted": False,
+            "ok": False,
+            "verification_state": "unverified",
+            "reason": f"真模型端点不可达（{model_url}: {m_detail}），本项单列为未验证（unverified）",
+            "node_explanations": [],
+        }
+
+    pok, pdetail, body = _http_post_json(
+        api_url,
+        {"message": "用一句话解释什么是幂等性，不要调用工具。", "max_steps": 4},
+        timeout=120.0,
+    )
+    if not pok or not isinstance(body, dict):
+        return {
+            "enabled": True,
+            "attempted": True,
+            "ok": False,
+            "verification_state": "unverified",
+            "reason": f"真模型调用未返回有效响应：{pdetail}",
+            "node_explanations": [],
+        }
+
+    node_explanations = [
+        {"node": "reason", "io_note": "输入 HumanMessage 与系统提示，输出纯文本 AIMessage（无 tool_calls）"},
+        {"node": "summarize", "io_note": "将最终回答收束为答复正文，写入 answer 与 status"},
+        {"node": "persist_run", "io_note": "落盘 checkpoint 与任务摘要"},
+    ]
+    return {
+        "enabled": True,
+        "attempted": True,
+        "ok": body.get("status") == "completed" and bool(body.get("answer")),
+        "verification_state": "verified" if body.get("status") == "completed" else "failed",
+        "status": body.get("status"),
+        "thread_id": body.get("thread_id"),
+        "answer_preview": str(body.get("answer") or "")[:200],
+        "node_explanations": node_explanations,
+    }
 
 
 def run_api_smoke(env: dict[str, Any]) -> dict[str, Any]:
@@ -299,7 +501,15 @@ def run_api_smoke(env: dict[str, Any]) -> dict[str, Any]:
     return {"ok": health["ok"], "health": health, "live_agent_run": live}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="LG-4 分层验证与编排学习脚本")
+    parser.add_argument(
+        "--live-lg4b",
+        action="store_true",
+        help="显式启用 LG-4b 真模型调用与节点轨迹解释（缺模型时单列 unverified）",
+    )
+    args = parser.parse_args(argv)
+
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -313,6 +523,7 @@ def main() -> int:
     report["env"] = probe_env()
     report["pytest_offline"] = run_pytest_offline()
     report["semantic_scenarios"] = run_semantic_scenarios()
+    report["lg4b_live"] = run_lg4b_live_probe(enabled=bool(args.live_lg4b))
     report["api_smoke"] = run_api_smoke(report["env"])
 
     offline_ok = bool(report["pytest_offline"]["ok"] and report["semantic_scenarios"]["ok"])

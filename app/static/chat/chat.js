@@ -1577,6 +1577,18 @@
     });
   }
 
+  // S4-T4 轨迹查看与脱敏导出前端接口钩子
+  window.__yuChatTrace = {
+    fetchTrace: (runId) =>
+      fetch("/agent/runs/" + encodeURIComponent(runId || currentRunId) + "/trace").then((r) =>
+        r.json()
+      ),
+    exportTrace: (runId) =>
+      fetch("/agent/runs/" + encodeURIComponent(runId || currentRunId) + "/trace/export").then(
+        (r) => r.json()
+      ),
+  };
+
   // expose for tests / console
   window.openWorkspacePath = openWorkspacePath;
   window.__yuChatMultimodal = {

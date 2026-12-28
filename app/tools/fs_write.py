@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import difflib
 import re
+import threading
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -20,6 +21,22 @@ from app.search.incremental import mark_dirty, normalize_index_path
 from app.tools.file_fingerprint import fingerprint_bytes
 from app.tools.path_lock import locked_write
 from app.tools.path_sandbox import PathSandboxError, get_workspace_root, resolve_safe
+
+# S5-T3 RBE-RELAX：记录守卫预检放行时的文件指纹，供 str_replace_safe 在写锁内二次复核防并发改写
+_RBE_EXPECTED_SHA_LOCK = threading.Lock()
+_RBE_EXPECTED_SHA: dict[Path, str] = {}
+
+
+def register_rbe_expected_sha(target: Path, sha: str) -> None:
+    """登记 RBE-RELAX 放行前加锁测得的文件指纹，供紧随其后的 ``str_replace_safe`` 锁内复核。"""
+    with _RBE_EXPECTED_SHA_LOCK:
+        _RBE_EXPECTED_SHA[target.resolve()] = sha
+
+
+def _pop_rbe_expected_sha(target: Path) -> str | None:
+    """取出并消费该路径对应的 RBE-RELAX 预检指纹（一次性生效）。"""
+    with _RBE_EXPECTED_SHA_LOCK:
+        return _RBE_EXPECTED_SHA.pop(target.resolve(), None)
 
 
 def _maybe_mark_search_dirty(
@@ -399,6 +416,7 @@ def str_replace_safe(
     settings: Settings | None = None,
     backup: bool | None = None,
     max_write_bytes: int | None = None,
+    expected_sha: str | None = None,
 ) -> str:
     """
     在已有文本文件中把 ``old`` 换成 ``new``。
@@ -434,6 +452,14 @@ def str_replace_safe(
             raw = target.read_bytes()
         except OSError as exc:
             return f"error: cannot read {path}: {exc}"
+
+        # S5-T3 RBE-RELAX：修改前在写锁内复核预期指纹，防止预检与落盘之间发生并发改写（TOCTOU）
+        check_sha = expected_sha if expected_sha is not None else _pop_rbe_expected_sha(target)
+        if check_sha and fingerprint_bytes(raw) != check_sha:
+            return (
+                f"error: read_before_edit: concurrent modification detected for {path}; "
+                "call read_file on it first, then retry the edit."
+            )
 
         if b"\x00" in raw[:8000]:
             return f"error: refuses binary file: {path}"

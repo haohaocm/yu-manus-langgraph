@@ -1,0 +1,13 @@
+{
+  "id": "kv_ttl_expiry",
+  "title": "KV 存储 TTL 惰性过期清理",
+  "difficulty": "easy",
+  "category": "bugfix",
+  "suite": "frozen",
+  "repo_name": "kvstore_mini",
+  "license": "MIT",
+  "pre_fix_commit": "a1b2c3d401",
+  "python_version": ">=3.11",
+  "max_steps": 20,
+  "prompt": "修复 kvstore/engine.py 中 TTL 过期逻辑：\n1. set(key, value, ttl=None) 当 ttl<=0 时视为立即过期（不保留）；\n2. get(key, default=None) 与 keys() 必须使用构造注入的 clock() 判断是否已过期（now >= expires_at 即过期），过期键不可见并惰性删除。"
+}

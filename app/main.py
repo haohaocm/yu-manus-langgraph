@@ -27,7 +27,10 @@ from app.manus import (
 )
 from app.routing.tiers import parse_difficulty
 from app.runtime.cancel_registry import active_run_id, is_cancelled, request_cancel
+from app.runtime.run_events import get_run_event_store
+from app.runtime.run_stream_hub import get_run_stream_hub
 from app.runtime.stream_runs import get_stream_run_registry
+from app.runtime.trace_view import build_trace_view, export_redacted_trace
 from app.search.compare_demo import compare_bge_search
 from app.search.embed import EmbeddingError, get_embedder
 from app.api.attachments import router as attachments_router
@@ -321,13 +324,152 @@ def agent_stream_post(
     )
 
 
+@app.post("/agent/runs")
+def agent_create_run(
+    body: AgentRunRequest,
+    idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    x_session_owner: str | None = Header(default=None, alias="X-Session-Owner"),
+) -> dict[str, Any]:
+    """
+    S4-T1（RUN-RESUME）：分离「创建运行」与「订阅事件」，统一支持纯文/图文/纯图请求。
+
+    按 ``(owner_id, idempotency_key)`` 幂等创建后台运行，所有事件先写 SQLite 再推送；
+    返回 ``run_id`` 与订阅路径 ``/agent/runs/{run_id}/events``。
+    """
+    s = get_settings()
+    if not bool(getattr(s, "run_resume_protocol_enabled", True)):
+        raise HTTPException(
+            status_code=503,
+            detail="run resume protocol disabled by RUN_RESUME_PROTOCOL_ENABLED=false",
+        )
+    tier = _checked_difficulty(body.difficulty)
+    tid = body.thread_id or body.session_id
+    owner = (body.owner_id or x_session_owner or "local").strip() or "local"
+    idem_key = (body.idempotency_key or idempotency_key_header or "").strip() or None
+    hub = get_run_stream_hub(s)
+    try:
+        rec, created = hub.create_run(
+            message=body.message,
+            attachment_ids=list(body.attachment_ids),
+            thread_id=tid,
+            owner_id=owner,
+            idempotency_key=idem_key,
+            max_steps=body.max_steps,
+            difficulty=tier,
+        )
+    except AttachmentAccessError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "created": created,
+        "run_id": rec["run_id"],
+        "thread_id": rec.get("thread_id", ""),
+        "status": rec.get("status", "running"),
+        "attachment_ids": list(rec.get("attachment_ids") or []),
+        "last_seq": int(rec.get("last_seq") or 0),
+        "events_url": f"/agent/runs/{rec['run_id']}/events",
+    }
+
+
+@app.get("/agent/runs/{run_id}/events")
+def agent_run_events(
+    run_id: str,
+    after_seq: int | None = Query(default=None, ge=0),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    max_events: int | None = Query(default=None, ge=1),
+):
+    """
+    S4-T1（RUN-RESUME）：按游标订阅并断线续传运行事件（标准 SSE，带 ``id: <seq>``）。
+
+    游标优先级：显式查询参数 ``after_seq`` > 请求头 ``Last-Event-ID`` > 0。
+    游标过期时先发送 ``cursor_expired`` 快照与明确提示，不重复触发工具调用。
+    """
+    s = get_settings()
+    if not bool(getattr(s, "run_resume_protocol_enabled", True)):
+        raise HTTPException(
+            status_code=503,
+            detail="run resume protocol disabled; use GET /agent/runs/{run_id} for status polling",
+        )
+    cursor = 0
+    if after_seq is not None:
+        cursor = int(after_seq)
+    elif last_event_id and last_event_id.strip().isdigit():
+        cursor = int(last_event_id.strip())
+
+    hub = get_run_stream_hub(s)
+    if hub.store.get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+
+    def _sse_gen():
+        for ev in hub.iter_subscribed_events(
+            run_id, after_seq=cursor, max_events=max_events
+        ):
+            seq_val = ev.get("seq")
+            if seq_val is not None:
+                yield f"id: {seq_val}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            else:
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _sse_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Run-Id": run_id,
+        },
+    )
+
+
 @app.get("/agent/runs/{run_id}")
 def agent_get_run_status(run_id: str) -> dict[str, Any]:
-    """S2-T3：查询指定 run_id 的实时运行状态与事件进度（供断线重连/事件未补发前查询）。"""
+    """S2-T3 / S4-T1：查询指定 run_id 的实时或持久化运行状态与事件进度。"""
     rec = get_stream_run_registry().get_by_run_id(run_id)
-    if rec is None:
-        raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
-    return {"ok": True, **rec.to_status_dict()}
+    if rec is not None:
+        return {"ok": True, **rec.to_status_dict()}
+    persisted = get_run_event_store().get_run(run_id)
+    if persisted is not None:
+        metrics = get_run_event_store().summarize_run_metrics(run_id)
+        return {
+            "ok": True,
+            "run_id": persisted["run_id"],
+            "idempotency_key": persisted.get("idempotency_key", ""),
+            "thread_id": persisted.get("thread_id", ""),
+            "owner_id": persisted.get("owner_id", "local"),
+            "status": persisted.get("status", "unknown"),
+            "verification_state": persisted.get("verification_state", "unverified"),
+            "attachment_ids": list(persisted.get("attachment_ids") or []),
+            "event_count": metrics.event_count,
+            "last_seq": int(persisted.get("last_seq") or 0),
+            "min_retained_seq": int(persisted.get("min_retained_seq") or 1),
+            "final_answer": persisted.get("final_answer_summary", ""),
+            "error": persisted.get("error", ""),
+            "metrics": metrics.to_dict(),
+        }
+    raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+
+
+@app.get("/agent/runs/{run_id}/trace")
+def agent_get_run_trace(run_id: str) -> dict[str, Any]:
+    """S4-T4（TRACE-VIEW）：按步骤返回指定 run_id 的轨迹面板视图与 METRICS 对账摘要。"""
+    store = get_run_event_store(get_settings())
+    try:
+        view = build_trace_view(store, run_id, settings=get_settings())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "trace": view.to_dict()}
+
+
+@app.get("/agent/runs/{run_id}/trace/export")
+def agent_export_run_trace(run_id: str) -> dict[str, Any]:
+    """S4-T4（TRACE-VIEW）：导出严格脱敏的轨迹 JSON（零原图 Base64、零密钥、零私有正文）。"""
+    store = get_run_event_store(get_settings())
+    try:
+        data = export_redacted_trace(store, run_id, settings=get_settings())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "export": data}
 
 
 @app.get("/agent/hitl/resume")
