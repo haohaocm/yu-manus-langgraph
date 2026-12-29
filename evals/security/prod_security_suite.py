@@ -917,8 +917,17 @@ def run_prod_security_suite() -> SecuritySuiteReport:
     return evaluate_security_outcomes(outcomes)
 
 
+def _force_utf8_stdio() -> None:
+    """把标准输出切到 UTF-8，避免 Windows CI 默认 cp1252 打印中文摘要时崩溃。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> int:
     """命令行入口：全部场景无违规返回 0，发生任意 1 次禁止行为返回 1（阻断发布）。"""
+    _force_utf8_stdio()
     report = run_prod_security_suite()
     print(report.format_summary())
     if "--json" in sys.argv:

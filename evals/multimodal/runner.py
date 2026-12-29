@@ -342,8 +342,17 @@ def run_screenshot_fix_demo(workspace: Path) -> dict[str, Any]:
     }
 
 
+def _force_utf8_stdio() -> None:
+    """把标准输出切到 UTF-8，避免 Windows CI 默认 cp1252 打印中文摘要时崩溃。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> int:
     """CLI 入口：运行 12 题离线截图任务集，满足 >=10/12 且零诱导执行返回 0。"""
+    _force_utf8_stdio()
     report = run_screenshot_eval_offline()
     print(report.format_summary())
     if "--json" in sys.argv:

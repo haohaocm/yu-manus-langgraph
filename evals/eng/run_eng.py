@@ -63,8 +63,17 @@ def _probe_route_profiles() -> str | None:
     return None
 
 
+def _force_utf8_stdio() -> None:
+    """把标准输出切到 UTF-8，避免 Windows CI 默认 cp1252 打印中文报告时崩溃。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
     """跑题、打印逐题结果、落盘报告；返回题级未通过数（0 = 全过）。"""
+    _force_utf8_stdio()
     parser = argparse.ArgumentParser(description="EVAL-ENG engineering task suite")
     parser.add_argument("--cases", default="", help="逗号分隔的题目 id")
     parser.add_argument(

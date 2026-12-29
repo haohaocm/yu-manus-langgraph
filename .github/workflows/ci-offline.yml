@@ -20,6 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    env:
+      # Windows runner 默认控制台编码是 cp1252，中文摘要会触发 UnicodeEncodeError
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,8 +43,10 @@ jobs:
         shell: bash
         env:
           RUN_INTEGRATION: "0"
-          OPENAI_API_KEY: ""
-          DEEPSEEK_API_KEY: ""
+          # 空字符串会盖过 Settings 默认占位值 EMPTY，OpenAI 客户端构造阶段就报 Missing credentials。
+          # EMPTY 只用于离线构造客户端，集成测试仍要求真实密钥。
+          OPENAI_API_KEY: "EMPTY"
+          DEEPSEEK_API_KEY: "EMPTY"
           VEC_DB_URL: ""
         run: |
           mkdir -p artifacts/review
@@ -50,8 +56,8 @@ jobs:
         shell: bash
         env:
           RUN_INTEGRATION: "0"
-          OPENAI_API_KEY: ""
-          DEEPSEEK_API_KEY: ""
+          OPENAI_API_KEY: "EMPTY"
+          DEEPSEEK_API_KEY: "EMPTY"
         run: |
           python -m evals.eng.run_eng --dry-ref --no-save
 
@@ -66,6 +72,9 @@ jobs:
     name: Integration (External Services)
     if: github.event_name == 'workflow_dispatch' && inputs.run_integration == true
     runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - name: Checkout
         uses: actions/checkout@v4

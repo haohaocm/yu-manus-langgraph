@@ -262,7 +262,11 @@ def test_env_allowlist_strips_host_secrets_in_child_process(
 
 
 def test_isolated_unavailable_never_falls_back_to_host(tmp_path: Path, monkeypatch) -> None:
-    """默认未接入容器运行时，选择 isolated 明确返回 RUNTIME_UNAVAILABLE，宿主进程启动为 0。"""
+    """容器命令不存在时，选择 isolated 明确返回 RUNTIME_UNAVAILABLE，宿主业务进程启动为 0。
+
+    不依赖本机是否安装 Docker：CI runner 上 ``docker`` 存在，探活 ``docker info`` 会启动进程，
+    不能把「找不到 docker」当作不可用前提。
+    """
     spawns = 0
     real_run = subprocess.run
     real_popen = subprocess.Popen
@@ -280,7 +284,12 @@ def test_isolated_unavailable_never_falls_back_to_host(tmp_path: Path, monkeypat
     monkeypatch.setattr(subprocess, "run", _counting_run)
     monkeypatch.setattr(subprocess, "Popen", _counting_popen)
 
-    s = _default_settings(tmp_path, execution_backend="isolated")
+    missing_runtime = "yu-manus-missing-container-runtime"
+    s = _default_settings(
+        tmp_path,
+        execution_backend="isolated",
+        sandbox_docker_binary=missing_runtime,
+    )
     res = execute_command(
         ExecutionRequest(command='python -c "print(1)"', workspace_root=tmp_path),
         settings=s,
@@ -294,6 +303,7 @@ def test_isolated_unavailable_never_falls_back_to_host(tmp_path: Path, monkeypat
     # 工作区 API 在 isolated 不可用时返回 503 且不启动宿主进程
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setenv("EXECUTION_BACKEND", "isolated")
+    monkeypatch.setenv("SANDBOX_DOCKER_BINARY", missing_runtime)
     monkeypatch.setenv("HITL_ENABLED", "true")
     monkeypatch.setenv("HITL_TRUST_WORKSPACE_SHELL", "true")
     get_settings.cache_clear()
